@@ -64,6 +64,7 @@ async function connectBinding(binding) {
       if (job.type === 'ready') {
         clearTimeout(timer);
         heartbeat = setInterval(() => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type: 'ping'})); }, 20000);
+        void updateBadge();
         resolve(); return;
       }
       if (job.type !== 'request' || typeof job.req_id !== 'string') return;
@@ -73,7 +74,8 @@ async function connectBinding(binding) {
     socket.onerror = () => { clearTimeout(timer); reject(new Error('Bridge unavailable')); };
     socket.onclose = () => {
       clearTimeout(timer); clearInterval(heartbeat);
-      if (connections.get(key)?.socket === socket) connections.delete(key);
+      if (connections.get(key)?.socket === socket) { connections.delete(key); scheduleRetry(); }
+      void updateBadge();
       reject(new Error('Bridge closed'));
     };
   });
@@ -85,12 +87,83 @@ async function restoreBindings() {
   try {
     const {flowBridgeAccounts = {}} = await chrome.storage.local.get('flowBridgeAccounts');
     // Old/deleted pairings and suspended tabs must not delay a valid account.
-    await Promise.allSettled(Object.values(flowBridgeAccounts).map(connectBinding));
-  } finally { restoring = false; }
+    const results = await Promise.allSettled(Object.values(flowBridgeAccounts).map(connectBinding));
+    const missing = results.filter(r => r.status === 'rejected').length;
+    if (missing) scheduleRetry(); else retryDelay = 2000;
+  } finally { restoring = false; void updateBadge(); }
+}
+
+// Fast reconnect: when the local server restarts (the app was reopened), try again after 2 s,
+// then back off to 30 s. The alarm below is only the backstop if the worker was asleep.
+let retryDelay = 2000;
+let retryTimer = null;
+function scheduleRetry() {
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => { retryTimer = null; void restoreBindings(); }, retryDelay);
+  retryDelay = Math.min(30000, retryDelay * 2);
+}
+
+async function savedBindings() {
+  const {flowBridgeAccounts = {}} = await chrome.storage.local.get('flowBridgeAccounts');
+  return Object.entries(flowBridgeAccounts).map(([key, binding]) => ({key, binding}));
+}
+
+/** Badge on the toolbar icon: connected / saved accounts. */
+async function updateBadge() {
+  try {
+    const all = await savedBindings();
+    const live = all.filter(({key}) => connections.get(key)?.socket.readyState === WebSocket.OPEN).length;
+    await chrome.action.setBadgeText({text: all.length ? `${live}/${all.length}` : ''});
+    await chrome.action.setBadgeBackgroundColor({color: all.length && live === all.length ? '#2e7d32' : '#b9341b'});
+  } catch { /* the badge is only a hint */ }
+}
+
+async function bindingStatus() {
+  const all = await savedBindings();
+  return all.map(({key, binding}) => ({key, email: binding.email, port: binding.port, connected: connections.get(key)?.socket.readyState === WebSocket.OPEN}));
+}
+
+/**
+ * One key press: open a Flow studio tab for every saved account that has none, then connect them all.
+ * Accounts signed in to this browser profile open with ?authuser=<email>, so each tab gets its own account.
+ */
+async function openAndConnectAll() {
+  const all = await savedBindings();
+  const opened = [];
+  for (const {binding} of all) {
+    if (await findAccountTab(binding)) continue;
+    const tab = await chrome.tabs.create({url: `https://flow.google.com/?authuser=${encodeURIComponent(binding.email)}`, active: false});
+    binding.tab_id = tab.id;
+    opened.push(binding.email);
+  }
+  retryDelay = 2000;
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
+    await restoreBindings();
+    const status = await bindingStatus();
+    if (status.every(s => s.connected)) break;
+    await new Promise(resolve => setTimeout(resolve, 2500));
+  }
+  return {opened, accounts: await bindingStatus()};
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || message?.type !== 'flow_bridge_connect') return;
+  if (sender.id !== chrome.runtime.id) return;
+  if (message?.type === 'flow_bridge_status') { bindingStatus().then(respond, () => respond([])); return true; }
+  if (message?.type === 'flow_bridge_open_all') { openAndConnectAll().then(respond, () => respond(null)); return true; }
+  if (message?.type === 'flow_bridge_forget' && typeof message.key === 'string') {
+    (async () => {
+      const {flowBridgeAccounts = {}} = await chrome.storage.local.get('flowBridgeAccounts');
+      delete flowBridgeAccounts[message.key];
+      await chrome.storage.local.set({flowBridgeAccounts});
+      const live = connections.get(message.key);
+      if (live) { connections.delete(message.key); live.socket.close(); }
+      await updateBadge();
+      respond(await bindingStatus());
+    })().catch(() => respond(null));
+    return true;
+  }
+  if (message?.type !== 'flow_bridge_connect') return;
   (async () => {
     const binding = message.binding;
     if (!binding || !Number.isInteger(binding.account_id) || !Number.isInteger(binding.port) || binding.port < 1024 || binding.port > 65535 || !/^[a-f0-9]{64}$/.test(binding.secret) || !Number.isInteger(binding.tab_id) || typeof binding.email !== 'string') throw new Error('Invalid binding');
@@ -109,7 +182,8 @@ chrome.tabs.onRemoved.addListener(tabId => {
   for (const {socket, binding} of connections.values()) if (binding.tab_id === tabId) socket.close();
 });
 chrome.tabs.onUpdated.addListener((_id, change) => { if (change.status === 'complete') void restoreBindings(); });
-chrome.alarms.create('flowBridgeReconnect', {periodInMinutes: 1});
+chrome.alarms.create('flowBridgeReconnect', {periodInMinutes: 0.5});
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'flowBridgeReconnect') void restoreBindings(); });
 chrome.runtime.onStartup.addListener(restoreBindings);
+chrome.commands.onCommand.addListener(command => { if (command === 'open-and-connect-all') void openAndConnectAll(); });
 void restoreBindings();

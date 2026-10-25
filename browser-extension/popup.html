@@ -1,9 +1,13 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Flow Account Connector</title><link rel="stylesheet" href="popup.css"></head>
-<body><h1>Connect your Flow account</h1>
+<body><h1>Flow accounts</h1>
+<div id="accounts" class="accounts"></div>
+<button id="all" class="secondary">Open &amp; connect all saved accounts</button>
+<p class="note">Shortcut: <b id="shortcut">Alt+Shift+F</b> opens a Flow tab for every saved account that has none and reconnects them all. Saved accounts also reconnect on their own a few seconds after the app restarts.</p>
+<h2>Connect a new account</h2>
 <p>Sign in normally at <a href="https://flow.google.com/" target="_blank" rel="noreferrer">Google Flow</a>, open the creative studio, then reopen this extension on that tab.</p>
-<label for="code">Pairing code from Bang Story or Flow2API</label>
-<input id="code" type="text" autocomplete="off" spellcheck="false" placeholder="8765:…">
+<label for="code">Pairing code from the app</label>
+<input id="code" type="text" autocomplete="off" spellcheck="false" placeholder="8775:…">
 <p class="note">Connect pairs this signed-in Flow tab with Flow2API on this computer. The extension saves a local connection key and runs Flow requests in this tab. Keep the studio tab open. Account cookies are sent only to your local server during setup; nothing is uploaded to an extension service.</p>
 <button id="connect">Connect this account</button>
 <p id="status" role="status">Keep this popup open while the account is verified.</p>

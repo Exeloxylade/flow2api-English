@@ -40,3 +40,12 @@ Connector 1.1.6 aligns paired-tab CAPTCHA execution with the original Flow2API s
 After this update, reload the extension **and then reload your existing signed-in Flow tab once**. Keep the tab open until the studio loads. Pairing remains saved; no new browser/profile or account reconnection is required. A page loaded before the startup integration cannot retroactively supply the saved function. In that case the connector stops with `captcha_native_reload_required` instead of submitting a token from the known replaced method.
 
 The backend logs `flow_saved_function` or `public_api` as a fixed execution-mode label, never the token. Reference image uploads now accept the server's `UPLOAD_IMAGE` CAPTCHA action. This integration is tested offline; Google's acceptance is not guaranteed by a non-empty token or a passing fixture.
+
+## 1.2.0: auto-reconnect and one-key connect
+
+- Saved accounts reconnect on their own about 2 seconds after the local server restarts (for example when the app is reopened), backing off to 30 seconds. No new pairing code is needed.
+- **Alt+Shift+F** (or *Open & connect all saved accounts* in the popup) opens a Flow studio tab for every saved account that has none (`?authuser=<email>` for accounts signed in to this profile) and connects them all.
+- The toolbar badge shows connected / saved accounts. The popup lists them and can forget an old one.
+- Change the shortcut at edge://extensions/shortcuts or chrome://extensions/shortcuts.
+
+Update: overwrite the files in the same folder, then click Reload on the extension card. Saved pairings stay.
