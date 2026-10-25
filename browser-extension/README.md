@@ -53,3 +53,7 @@ Update: overwrite the files in the same folder, then click Reload on the extensi
 ## 1.2.1: sleeping tabs
 
 - A paired Flow tab is kept awake (the browser may not discard it to save memory). If the browser already put a Flow tab to sleep, the connector reloads it and reconnects before running the request.
+
+## 1.2.2: studio check
+
+- A Flow tab on the start or sign-in page has no studio data, so requests failed with page_not_ready. The connector now checks for the studio and, if needed, moves that account's tab to its last studio page (or the projects list) before it is used. The hotkey opens tabs straight on the studio.

@@ -2,17 +2,26 @@ importScripts('page-bridge.js');
 
 const connections = new Map();
 let restoring = false;
-const identityInTab = async id => {
+const STUDIO = /^\/(projects|project\/[a-f0-9-]{36})(\/|$)/i;
+// What a tab shows: its signed-in account, its address, and whether the studio is loaded
+// (the same page data runFlowOperation needs; a start or sign-in page has no studio data).
+const tabInfo = async id => {
   let timer;
   try {
     const [value] = await Promise.race([
-      chrome.scripting.executeScript({target: {tabId: id}, world: 'MAIN', func: () => location.origin === 'https://flow.google.com' ? String(window.WIZ_global_data?.oPEP7c || '').trim().toLowerCase() : ''}),
+      chrome.scripting.executeScript({target: {tabId: id}, world: 'MAIN', func: () => {
+        if (location.origin !== 'https://flow.google.com') return null;
+        const wiz = window.WIZ_global_data || {};
+        const bl = wiz.cfb2h || /boq_labs-ai-sandbox-frontend_[A-Za-z0-9_.-]+/.test(document.documentElement.innerHTML);
+        return {email: String(wiz.oPEP7c || '').trim().toLowerCase(), href: location.href, studio: Boolean(bl && wiz.FdrFJe && wiz.SNlM0e)};
+      }}),
       new Promise(resolve => { timer = setTimeout(() => resolve([]), 2000); })
     ]);
-    return value?.result || '';
-  } catch { return ''; }
+    return value?.result || null;
+  } catch { return null; }
   finally { clearTimeout(timer); }
 };
+const identityInTab = async id => (await tabInfo(id))?.email || '';
 
 async function findAccountTab(binding) {
   const found = await searchAccountTab(binding);
@@ -23,12 +32,49 @@ async function findAccountTab(binding) {
 }
 
 async function searchAccountTab(binding) {
-  if (await identityInTab(binding.tab_id) === binding.email) return keepAwake(binding.tab_id);
+  const candidates = [];
+  const own = await tabInfo(binding.tab_id);
+  if (own?.email === binding.email) candidates.push({id: binding.tab_id, info: own});
   const tabs = await chrome.tabs.query({url: 'https://flow.google.com/*'});
   tabs.sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || (b.lastAccessed || 0) - (a.lastAccessed || 0));
   for (const tab of tabs) {
     if (tab.id === binding.tab_id || tab.discarded) continue;
-    if (await identityInTab(tab.id) === binding.email) return keepAwake(tab.id);
+    const info = await tabInfo(tab.id);
+    if (info?.email === binding.email) candidates.push({id: tab.id, info});
+  }
+  const ready = candidates.find(c => c.info.studio);
+  if (ready) { void rememberStudio(binding, ready.info.href); return keepAwake(ready.id); }
+  // The account's tab is on the start page, not the studio: send it to the studio and use it.
+  if (candidates.length) return openStudioIn(candidates[0].id, binding);
+  return null;
+}
+
+/** The studio address for an account: the last one it worked on, else the projects list. */
+function studioUrl(binding) {
+  try { const u = new URL(binding.studio_url || ''); if (u.origin === 'https://flow.google.com' && STUDIO.test(u.pathname)) return u.href; } catch { /* none saved */ }
+  return `https://flow.google.com/projects?authuser=${encodeURIComponent(binding.email)}`;
+}
+
+async function rememberStudio(binding, href) {
+  try {
+    const u = new URL(href);
+    if (!STUDIO.test(u.pathname)) return;
+    const clean = u.origin + u.pathname + (u.searchParams.get('authuser') ? `?authuser=${encodeURIComponent(u.searchParams.get('authuser'))}` : '');
+    if (binding.studio_url === clean) return;
+    binding.studio_url = clean;
+    const {flowBridgeAccounts = {}} = await chrome.storage.local.get('flowBridgeAccounts');
+    const key = `${binding.port}:${binding.account_id}`;
+    if (flowBridgeAccounts[key]) { flowBridgeAccounts[key].studio_url = clean; await chrome.storage.local.set({flowBridgeAccounts}); }
+  } catch { /* only a hint for next time */ }
+}
+
+async function openStudioIn(tabId, binding) {
+  try { await chrome.tabs.update(tabId, {url: studioUrl(binding)}); } catch { return null; }
+  const deadline = Date.now() + 25000;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 800));
+    const info = await tabInfo(tabId);
+    if (info?.email === binding.email && info.studio) return keepAwake(tabId);
   }
   return null;
 }
@@ -164,7 +210,7 @@ async function openAndConnectAll() {
   const opened = [];
   for (const {binding} of all) {
     if (await findAccountTab(binding)) continue;
-    const tab = await chrome.tabs.create({url: `https://flow.google.com/?authuser=${encodeURIComponent(binding.email)}`, active: false});
+    const tab = await chrome.tabs.create({url: studioUrl(binding), active: false});
     binding.tab_id = tab.id;
     opened.push(binding.email);
   }
