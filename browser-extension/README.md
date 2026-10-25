@@ -49,3 +49,7 @@ The backend logs `flow_saved_function` or `public_api` as a fixed execution-mode
 - Change the shortcut at edge://extensions/shortcuts or chrome://extensions/shortcuts.
 
 Update: overwrite the files in the same folder, then click Reload on the extension card. Saved pairings stay.
+
+## 1.2.1: sleeping tabs
+
+- A paired Flow tab is kept awake (the browser may not discard it to save memory). If the browser already put a Flow tab to sleep, the connector reloads it and reconnects before running the request.

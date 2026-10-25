@@ -15,14 +15,46 @@ const identityInTab = async id => {
 };
 
 async function findAccountTab(binding) {
-  if (await identityInTab(binding.tab_id) === binding.email) return binding.tab_id;
+  const found = await searchAccountTab(binding);
+  if (found) return found;
+  // The browser may have put the Flow tab to sleep (memory saver / sleeping tabs). Wake it and look again.
+  if (await wakeFlowTabs()) return searchAccountTab(binding);
+  return null;
+}
+
+async function searchAccountTab(binding) {
+  if (await identityInTab(binding.tab_id) === binding.email) return keepAwake(binding.tab_id);
   const tabs = await chrome.tabs.query({url: 'https://flow.google.com/*'});
   tabs.sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || (b.lastAccessed || 0) - (a.lastAccessed || 0));
   for (const tab of tabs) {
-    if (tab.id === binding.tab_id) continue;
-    if (await identityInTab(tab.id) === binding.email) return tab.id;
+    if (tab.id === binding.tab_id || tab.discarded) continue;
+    if (await identityInTab(tab.id) === binding.email) return keepAwake(tab.id);
   }
   return null;
+}
+
+/** A paired tab must never be discarded by the browser to save memory. Returns the tab id. */
+async function keepAwake(tabId) {
+  try { await chrome.tabs.update(tabId, {autoDiscardable: false}); } catch { /* older browsers */ }
+  return tabId;
+}
+
+/** Reload Flow tabs the browser discarded, and wait until they finish loading. Returns how many woke. */
+async function wakeFlowTabs() {
+  let tabs = [];
+  try { tabs = await chrome.tabs.query({url: 'https://flow.google.com/*'}); } catch { return 0; }
+  const sleeping = tabs.filter(t => t.discarded || t.status === 'unloaded');
+  if (!sleeping.length) return 0;
+  await Promise.allSettled(sleeping.map(t => chrome.tabs.reload(t.id)));
+  const ids = new Set(sleeping.map(t => t.id));
+  const deadline = Date.now() + 25000;
+  while (Date.now() < deadline) {
+    const now = await chrome.tabs.query({url: 'https://flow.google.com/*'}).catch(() => []);
+    if (now.filter(t => ids.has(t.id)).every(t => t.status === 'complete' && !t.discarded)) break;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  await new Promise(resolve => setTimeout(resolve, 1500)); // the studio fills its page data after load
+  return sleeping.length;
 }
 
 async function dispatchBoundRequest(binding, job) {
