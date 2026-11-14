@@ -18,7 +18,7 @@ PNG=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42m
 
 class VideoPipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_reference_upload_submission_poll_media_lookup_and_video_delivery(self):
-        for model in ("omni-1.1-flash-4s-portrait", "veo-3.1-fast-i2v-6s-portrait", "veo-3.1-fast-i2v-6s-landscape"):
+        for model in ("omni-1.1-flash-4s-portrait", "omni-1.2-flash-3s-landscape", "omni-1.2-flash-5s-portrait", "omni-1.2-flash-15s-portrait", "omni-1.2-flash-15s-landscape", "veo-3.1-fast-i2v-6s-portrait", "veo-3.1-fast-i2v-6s-landscape"):
             with self.subTest(model=model):
                 token=Token(id=7,st="marker",at="marker",email="owner@example.com",browser_bridge_hash="hash",user_paygate_tier="PAYGATE_TIER_ONE")
                 db=types.SimpleNamespace(get_token=AsyncMock(return_value=token),create_task=AsyncMock(),update_task=AsyncMock())
@@ -73,6 +73,7 @@ class VideoPipelineTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     submit=next(c for c in calls if c["rpc_id"]=="MZZa6b")
                     self.assertEqual(submit["argument"][0][0][1][0][1],INPUT)
+                    self.assertEqual(submit["argument"][0][0][2], MODEL_CONFIG[model]["reference_model_key"])
 
     async def test_unresponsive_paired_tab_is_not_reported_as_generic_no_token(self):
         from src.services.load_balancer import LoadBalancer

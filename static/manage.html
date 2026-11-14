@@ -81,14 +81,25 @@
             <section class="mb-6 rounded-lg border border-border bg-background p-5 space-y-4" aria-labelledby="flowSetupTitle">
                 <div>
                     <h3 id="flowSetupTitle" class="text-xl font-semibold">Connect Google Flow</h3>
-                    <p class="mt-1 text-sm text-muted-foreground">Sign in normally in your own Chrome or Edge. Use Flow Account Connector to connect the account already open in that browser.</p>
+                    <p class="mt-1 text-sm text-muted-foreground">Open a saved Flow browser, sign in normally, and pair once with the included Flow Account Connector. Existing Chrome/Edge profiles can still use the connector download.</p>
                 </div>
                 <ol class="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground" aria-label="Setup steps">
-                    <li data-flow-step="preparing">1. Install connector once</li>
+                    <li data-flow-step="preparing">1. Open your Flow browser</li>
                     <li data-flow-step="login">2. Sign in and pair your browser</li>
                     <li data-flow-step="ready">3. Ready to use</li>
                 </ol>
                 <p id="flowSetupStatus" role="status" class="text-sm">Checking local setup…</p>
+                <div id="flowManagedBrowser" hidden class="space-y-2">
+                    <div class="flex flex-wrap items-center gap-3">
+                        <label for="flowBrowserProfile" class="text-sm font-medium">Browser profile</label>
+                        <select id="flowBrowserProfile" class="rounded-md border border-input bg-background px-3 py-2 text-sm">
+                            <option value="flow1">Flow 1</option><option value="flow2">Flow 2</option><option value="external">My own Chrome / Edge</option>
+                        </select>
+                        <button data-flow-browser onclick="openManagedFlowBrowser(false)" class="rounded-md border border-input px-3 py-2 text-sm disabled:opacity-50">Open browser</button>
+                        <button data-flow-browser onclick="openManagedFlowBrowser(true)" class="rounded-md border border-input px-3 py-2 text-sm disabled:opacity-50">Sign in</button>
+                    </div>
+                    <p id="flowBrowserStatus" role="status" class="text-sm text-muted-foreground"></p>
+                </div>
                 <div id="flowPairing" hidden class="space-y-2">
                     <label for="flowPairingCode" class="text-sm font-medium">One-use pairing code · expires in 10 minutes</label>
                     <input id="flowPairingCode" readonly autocomplete="off" class="w-full rounded-md border border-input bg-background p-2 font-mono text-sm" aria-label="Pairing code">
@@ -102,7 +113,7 @@
                     <a href="/setup" target="_blank" rel="noopener" class="rounded-md border border-input h-10 px-4 py-2 text-sm">Install connector / guide</a>
                     <a href="https://flow.google.com/" target="_blank" rel="noreferrer" class="rounded-md border border-input h-10 px-4 py-2 text-sm">Open Google Flow</a>
                 </div>
-                <p class="text-xs text-muted-foreground">Use this dashboard on the computer running Flow2API. For more accounts, switch to that account’s own Chrome/Edge profile and pair again. The connector transfers Google session cookies to this local server only when you click Connect. Google verification, Flow access, and account quota still apply.</p>
+                <p class="text-xs text-muted-foreground">Flow 1 and Flow 2 keep separate sign-ins and saved pairings. Keep their Flow studios and background monitor open. Updates preserve each profile. The connector transfers session cookies to this local server only when you click Connect.</p>
             </section>
 
             <!-- Accounts -->

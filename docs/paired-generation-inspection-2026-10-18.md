@@ -1,5 +1,7 @@
 # Flow2API generation inspection — 18 October 2026
 
+Historical inspection: the startup capture described below was removed in connector 1.4.0. The current connector uses Flow's loaded public API and the persistent browser/heartbeat workflow documented in [desktop-login.md](desktop-login.md).
+
 Compared the user's fork and installed managed server with original `TheSmallHanCat/flow2api` main at `60e673b05fe2630189f49e6dd3b275c2c8599158` (16 October 2026). No user's browser was opened or inspected, and no live generation was submitted.
 
 ## Findings

@@ -45,6 +45,7 @@ from ..services.concurrency_manager import ConcurrencyManager
 from ..services.browser_accounts import BrowserSessionError, register_browser_session
 from ..services.dashboard_login import DashboardSetupError
 from ..services.extension_login import ExtensionLogin, ExtensionConnectionError
+from ..services.managed_browser import managed_browser
 
 try:
     import httpx
@@ -720,11 +721,18 @@ class BrowserSessionRequest(BaseModel):
 class DashboardConnectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_account_id: Optional[int] = Field(default=None, gt=0, strict=True)
+    browser_profile: Optional[Literal['flow1', 'flow2']] = None
 
 
 class DashboardCancelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     job_id: str = Field(min_length=36, max_length=36)
+
+
+class ManagedBrowserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profile_id: Literal['flow1', 'flow2'] = 'flow1'
+    sign_in: bool = Field(default=False, strict=True)
 
 
 class LocalDashboardRequest(BaseModel):
@@ -1200,7 +1208,16 @@ def _ensure_local_dashboard(request: Request):
 @browser_session_router.get("/api/browser-login/status")
 async def dashboard_login_status(request: Request, token: str = Depends(verify_admin_token)):
     _ensure_local_dashboard(request)
-    return dashboard_login.status()
+    return {**dashboard_login.status(), 'managed_browser': managed_browser.status()}
+
+
+@browser_session_router.post("/api/flow-browser/open")
+async def open_managed_flow_browser(request: Request, body: ManagedBrowserRequest, token: str = Depends(verify_admin_token)):
+    _ensure_local_dashboard(request)
+    try:
+        return managed_browser.open(body.profile_id, body.sign_in)
+    except DashboardSetupError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @browser_session_router.post("/api/browser-login/start")
@@ -1230,7 +1247,9 @@ async def dashboard_login_start(request: Request, body: DashboardConnectRequest,
 
     try:
         dashboard_login.port = request.url.port or 80
-        return await dashboard_login.start(register, email=email, account_id=body.expected_account_id)
+        profile = body.browser_profile or (managed_browser.profile_for(body.expected_account_id) if body.expected_account_id else None)
+        return await dashboard_login.start(register, email=email, account_id=body.expected_account_id,
+                                           **({'browser_profile': profile} if profile else {}))
     except DashboardSetupError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
 
@@ -1308,14 +1327,21 @@ async def paired_browser_socket(websocket: WebSocket):
             raise ValueError()
         await browser_bridge.attach(account_id, websocket)
         async def update_balance():
-            try:
-                await token_manager.refresh_credits(account_id)
-            except Exception:
-                pass  # The account panel retains Unknown until a live check succeeds.
+            # A restored connector may attach before its studio finishes loading.
+            # Retry readiness in that same tab; never replace a login or replay a generation.
+            while browser_bridge.is_current(account_id, websocket):
+                try:
+                    await asyncio.wait_for(token_manager.refresh_credits(account_id), timeout=30)
+                    return
+                except Exception:
+                    await asyncio.sleep(60)
         balance_task = asyncio.create_task(update_balance())
         while True:
             message = await websocket.receive_json()
             if isinstance(message, dict):
+                if message.get("type") == "ping" and browser_bridge.is_current(account_id, websocket):
+                    await websocket.send_json({"type": "pong"})
+                    continue
                 browser_bridge.receive(websocket, message)
     except (WebSocketDisconnect, asyncio.TimeoutError, ValueError, TypeError, KeyError):
         pass

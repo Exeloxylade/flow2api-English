@@ -1371,6 +1371,11 @@ def _apply_current_flow_model_catalog():
 
 _apply_current_flow_model_catalog()
 
+# Keep the standalone catalog aligned with the desktop-managed service.
+from .omni_models import register_omni_12_models
+from ..core.model_resolver import VIDEO_BASE_MODELS
+register_omni_12_models(MODEL_CONFIG, VIDEO_BASE_MODELS)
+
 
 def _known_video_model_keys() -> set[str]:
     return {

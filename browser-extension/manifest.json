@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Flow Account Connector",
-  "version": "1.2.2",
+  "version": "1.4.0",
   "description": "Explicitly connect the signed-in Flow account in your own browser to local Flow2API or Bang Story.",
-  "minimum_chrome_version": "116",
+  "minimum_chrome_version": "120",
   "permissions": [
     "activeTab",
     "scripting",
@@ -22,18 +22,6 @@
     "default_popup": "popup.html",
     "default_title": "Connect this Flow account"
   },
-  "content_scripts": [
-    {
-      "matches": [
-        "https://flow.google.com/*"
-      ],
-      "js": [
-        "page-captcha.js"
-      ],
-      "run_at": "document_start",
-      "world": "MAIN"
-    }
-  ],
   "commands": {
     "open-and-connect-all": {
       "suggested_key": {

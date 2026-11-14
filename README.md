@@ -10,11 +10,11 @@ The login page, account management panel, settings, request logs, model test pag
 
 1. Extract the Windows portable package and double-click **START - WIN.bat**. Keep its console window open while using Flow2API.
 2. Your local dashboard opens automatically; no admin password, Python commands, Docker, or API-key configuration is needed. The portable package includes Python and server dependencies. A source checkout can prepare its runtime through the included PowerShell setup script.
-3. Open **Install connector / guide** in the dashboard. Download and extract Flow Account Connector, then load its folder once through **edge://extensions** or **chrome://extensions → Developer mode → Load unpacked**.
-4. Click **Connect Google Flow** and copy the one-use pairing code. Sign in to Flow normally in your own browser profile and enter the creative studio. Open the connector extension on that tab, paste the code, and click **Connect this account**. Keep the popup open until verification completes.
-5. Click **Add another Google account** for more accounts. Use **Reconnect Google** beside an existing account when it needs a fresh login.
+3. Choose **Flow 1** or **Flow 2** in the dashboard and click **Open browser** or **Sign in**. The first use installs Chromium if needed and loads the included connector. Google sign-in stays manual in an ordinary browser, without an automation/debugging controller.
+4. Click **Connect Google Flow** and copy the one-use pairing code. In that profile's signed-in Flow studio, open **Extensions → Flow Account Connector**, paste the code, and click **Connect this account**. Keep the popup open until verification completes.
+5. Keep the Flow studios open. Use the extension's **Open background connection monitor** link, or reopen a saved browser from the dashboard, to open its background monitor. **Flow 2** has independent browser storage. **Reconnect Google** remembers the profile used to pair each managed account.
 
-Progress, Cancel, and Retry are built into the dashboard. Use each account’s own Chrome/Edge profile and install the connector once in each profile. Existing server accounts and configuration are preserved; a new local installation gets private generated credentials. The launcher binds only to loopback and uses a short-lived, one-use local dashboard sign-in capability. If port 8000 is busy, it chooses an available port up to 8010 and opens the correct address for you.
+Progress, Cancel, and Retry are built into the dashboard. Managed browser profiles, the connector and account-to-profile choices persist under `%LOCALAPPDATA%\Flow2API`, independently of this source folder. Connector updates use the same loaded path and keep a full prior-folder backup. Profiles are never cleared or copied between Flow 1 and Flow 2. Existing Chrome/Edge users can choose **My own Chrome / Edge**, update the connector in its existing loaded folder, and reload it once; existing pairings remain saved. The launcher preserves server accounts/configuration, binds only to loopback, and opens a one-use local dashboard sign-in capability. If port 8000 is busy, it chooses an available port up to 8010.
 
 The connector sends Google session cookies only after your explicit click, directly to a paired loopback server on this computer. It does not attach debugging or automation to Google sign-in. A pairing code expires after 10 minutes and can be submitted once. The browser extension is a local developer package, not a published store listing. Remote/Docker deployments keep the manual import option; opening a remote dashboard cannot launch a browser on your own computer. Google verification, Flow access, account quota, and service restrictions still apply. A successful account connection does not guarantee generation quota.
 
@@ -38,7 +38,9 @@ The default connection uses `browser-extension/` and `src/services/extension_log
 
 ### Keep the paired browser connected
 
-For local browser pairing, use **Flow Account Connector 1.1.3** from the dashboard's connector download. Reload the extension after updating its files in the same folder. Only upgrades from 1.0.x need a fresh pairing; 1.1.x pairings remain valid. Keep each account's signed-in Flow studio tab open (use a separate Chrome/Edge profile per account). The panel displays **Browser online/offline**. Credit checks, project creation, CAPTCHA and image generation execute inside that exact tab and verify its account identity before each request. Server/browser restarts reconnect automatically when the matching Flow tab is open; a disconnected tab does not launch a different browser or disable its account. A pairing key is saved in extension-local storage; its hash is stored by the local server.
+Use **Flow Account Connector 1.4.0** from the bundled browser or dashboard download. Update files in the same loaded folder, reload the extension once while idle, then refresh existing Flow tabs once. Keep the extension installed to retain pairings. The connector sends a heartbeat every 20 seconds; the authenticated server acknowledges it, and a connection missing acknowledgments is replaced after 65 seconds using the saved pairing. Startup and 30-second alarm restoration protect open Flow tabs from browser unloading without focusing or navigating a working studio. An optional monitor checks every 20 seconds and records aggregate connection counts only. Google can still expire its login; browser protection cannot prevent Windows sleep or network outages.
+
+Credit checks, project creation, CAPTCHA and generation stay bound to each account's verified Flow tab. Page-session renewal survives the Flow app removing bootstrap globals. A restored transport does not show ready until the matching studio is loaded; failed initial readiness checks retry in that same tab. Connector 1.4 uses Flow's already-loaded public CAPTCHA API and does not install the old page-function capture hook or inject CAPTCHA libraries/policies. Non-Windows installations can use external-browser pairing through a local/forwarded loopback address; remote hosts retain manual import. Managed browser launch requires a local Windows dashboard and admin session.
 
 ## CAPTCHA provider selection
 
@@ -85,6 +87,8 @@ For a server you manage separately, enter its URL and **Flow2API API key** in Ba
 
 ## Test and connect
 
+Omni Flash 1.2 is available as `omni-1.2-flash-<seconds>s-<orientation>`: whole seconds 3–15 for both landscape and portrait, following [Google's model documentation](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/omni-1-2-flash). The fork's older portrait-only entries for 11–15 seconds are expanded to both aspects using the same `macaron_cookie` duration keys and an independent aspect ratio. Flow requires an eligible Google AI subscription for clips over 10 seconds. Both text and reference-image generation use this model family. The `omni-1.2-flash` alias defaults to 8 seconds and follows the requested aspect ratio; generic `omni` aliases now use 1.2. Explicit `omni-1.1-flash` aliases remain available. Restart the server after updating.
+
 - **Accounts**: add, edit, enable, disable, import, and export accounts.
 - **Settings**: API key, admin password, proxies, generation timeouts, cache, and captcha/browser options.
 - **Test page**: enter the server API key, select an image model, and generate a small test.
@@ -116,6 +120,9 @@ Use a model ID returned by `/v1/models`; supported IDs can change. For request e
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 .\.venv\Scripts\python.exe -m compileall -q src
+node --test browser-extension/test/*.test.cjs
 ```
 
 UI translation changes preserve API field names, model IDs, authentication behavior, and account data. Browser automation still depends on an active Google session and upstream behavior; local tests do not establish that live generation works for every account.
+
+Browser tests use Chromium installed by `python -m playwright install chromium`. `FLOW_TEST_CHROMIUM_EXECUTABLE` can select an existing Chromium executable for browser smoke checks. On Windows, run Python with `-X utf8`; set `PLAYWRIGHT_BROWSERS_PATH` to an existing shared cache when testing outside the portable runtime.

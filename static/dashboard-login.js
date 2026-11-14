@@ -12,7 +12,12 @@
         return data;
     }
     function render(value) {
+        if (!value.managed_browser && state?.managed_browser) value.managed_browser = state.managed_browser;
         state = value;
+        const browser = value.managed_browser;
+        el('flowManagedBrowser').hidden = !browser?.supported;
+        el('flowBrowserStatus').textContent = browser?.message || '';
+        document.querySelectorAll('[data-flow-browser]').forEach(button => button.disabled = !!browser?.busy);
         el('flowPairing').hidden = !value.pairing_code;
         el('flowPairingCode').value = value.pairing_code || '';
         el('flowSetupStatus').textContent = value.message;
@@ -26,8 +31,8 @@
         document.querySelectorAll('[data-flow-step]').forEach(step => {
             step.classList.toggle('font-semibold', step.dataset.flowStep === value.phase);
         });
-        if (value.busy && !timer) timer = setInterval(poll, 2000);
-        if (!value.busy && timer) { clearInterval(timer); timer = null; }
+        if ((value.busy || browser?.busy) && !timer) timer = setInterval(poll, 2000);
+        if (!value.busy && !browser?.busy && timer) { clearInterval(timer); timer = null; }
         if (value.phase === 'ready' && completedJob !== value.job_id) {
             completedJob = value.job_id;
             void refreshTokens().then(() => { if (state.job_id === value.job_id) render(state); });
@@ -47,14 +52,30 @@
     window.startGoogleFlowLogin = async function(accountId) {
         el('flowConnectButton').disabled = true;
         try {
-            const value = await request('/api/browser-login/start', accountId ? {expected_account_id:accountId} : {});
-            if (value) render(value);
+            const profile = el('flowBrowserProfile').value;
+            const body = accountId ? {expected_account_id:accountId} : state?.managed_browser?.supported && profile !== 'external' ? {browser_profile:profile} : {};
+            const value = await request('/api/browser-login/start', body);
+            if (value) {
+                render(value);
+                if (value.browser_profile && state.managed_browser?.supported) {
+                    el('flowBrowserProfile').value = value.browser_profile;
+                    await window.openManagedFlowBrowser(false);
+                }
+            }
         } catch (error) {
             el('flowSetupStatus').textContent = error.message;
             el('flowSetupStatus').setAttribute('role','alert');
             el('flowConnectButton').disabled = false;
             void poll();
         }
+    };
+    window.openManagedFlowBrowser = async function(signIn) {
+        const profile = el('flowBrowserProfile').value;
+        if (profile === 'external') { el('flowBrowserStatus').textContent = 'Open your existing Chrome/Edge profile and use the connector download.'; return; }
+        try {
+            const browser = await request('/api/flow-browser/open', {profile_id:profile, sign_in:!!signIn});
+            if (browser) render({...state, managed_browser:browser});
+        } catch (error) { el('flowBrowserStatus').textContent = error.message; }
     };
     window.cancelGoogleFlowLogin = async function() {
         if (!state?.job_id) return;

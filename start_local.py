@@ -40,6 +40,7 @@ def main():
     ticket = secrets.token_urlsafe(36)
     os.environ['FLOW_LOCAL_DASHBOARD_TICKET'] = ticket
     os.environ['PYTHONUTF8'] = '1'
+    os.environ.setdefault('FLOW_DEFER_BROWSER_WARMUP', '1')
     from src.core.config import config
     from src.core.database import Database
     config.get_raw_config()['server'].update(host='127.0.0.1', port=port)

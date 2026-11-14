@@ -10,9 +10,17 @@
 </head>
 <body><main>
   <nav><a href="/manage">Back to accounts</a><a href="/test">Test a model</a><a href="https://github.com/Exeloxylade/flow2api-English">English source</a></nav>
-  <h1>Connect Google Flow to Bang Story</h1>
+  <h1>Connect Google Flow</h1>
   <p>Flow2API is a community server that uses your own Google Flow session. Start with one account and one image model.</p>
-  <h2>1. Install Flow Account Connector once</h2>
+  <h2>1. Open a saved Flow browser on Windows</h2>
+  <ol>
+    <li>In the local dashboard, choose <strong>Flow 1</strong> or <strong>Flow 2</strong> and click <strong>Open browser</strong> or <strong>Sign in</strong>. Chromium is installed on first use and loads the included connector.</li>
+    <li>Sign in to Google normally. Each profile keeps its own Google login and extension pairing. The browser opens without a debugging or automation controller attached to sign-in.</li>
+    <li>Keep its Flow studio open. The extension's <strong>Open background connection monitor</strong> link opens the optional background monitor; reopening a saved browser from the dashboard also opens it.</li>
+  </ol>
+  <p>Profiles and the stable connector folder are kept in <code>%LOCALAPPDATA%\Flow2API</code>. Updates save a connector backup and retain the loaded path. Reconnect remembers the profile used for managed pairing. Existing Chrome/Edge logins are not copied or reset.</p>
+  <h2>Use your existing Chrome/Edge profile instead</h2>
+  <p>Choose <strong>My own Chrome / Edge</strong> in the local Windows dashboard, or install the connector manually for a non-Windows server available through a local/forwarded loopback address. Remote hosts retain the manual import option below.</p>
   <ol>
     <li><a href="/flow-account-connector.zip" download><strong>Download Flow Account Connector</strong></a> and extract the entire ZIP into a permanent folder.</li>
     <li>Open <code>edge://extensions</code> or <code>chrome://extensions</code> in the browser profile you use for Google Flow.</li>
@@ -24,14 +32,14 @@
   <ol>
     <li>In Bang Story, open <strong>Pengaturan → Google Flow → Hubungkan Google Flow</strong>. Or click <strong>Connect Google Flow</strong> in the standalone dashboard. First-time server installation is automatic.</li>
     <li>Copy the pairing code shown by the app. It expires in 10 minutes and grants permission for one account connection.</li>
-    <li>Open <a href="https://flow.google.com/" target="_blank" rel="noreferrer">Google Flow</a> yourself in your normal Chrome/Edge profile. Sign in and click <strong>Create with Google Flow</strong> to enter the studio.</li>
+    <li>Open <a href="https://flow.google.com/" target="_blank" rel="noreferrer">Google Flow</a> in the selected managed browser or your existing Chrome/Edge profile. Sign in and enter the studio.</li>
     <li>On that studio tab, open the <strong>Flow Account Connector</strong> extension. Paste the pairing code and click <strong>Connect this account</strong>. Keep the popup open until verification finishes.</li>
   </ol>
   <p>The matching browser-login integration requires an updated Bang Story build and this server revision. For an older local installation, stop the service and choose <strong>Pengaturan lanjutan → Pasang ulang</strong>. Accounts and settings are preserved.</p>
   <h2>Add or reconnect accounts</h2>
-  <p><strong>Live browser connector 1.1.0:</strong> update or reload the extension and reconnect each existing account once. Keep its signed-in Flow studio tab open. Credits, CAPTCHA and generation run in that paired tab; the account panel shows <strong>Browser online</strong>. Closing the tab makes it unavailable until you reopen the matching signed-in tab. Flow2API does not open a replacement browser for these accounts.</p>
+  <p><strong>Connector 1.4.0:</strong> update files in the same loaded extension folder, reload the extension once while idle, and refresh existing Flow tabs once. Keep the extension installed to preserve its pairings. Its 20-second acknowledged heartbeat, stale-connection watchdog, and 30-second recovery alarm reconnect saved accounts after a transport/server restart. Page-session renewal and account readiness remain tied to the same signed-in studio. Google can still expire its own login.</p>
   <ol>
-    <li>For another account, switch to that account’s Chrome/Edge profile, install the extension there once, then click <strong>Tambah akun Google</strong> in Bang Story or <strong>Add another Google account</strong> in the dashboard and repeat pairing.</li>
+    <li>For another account, choose <strong>Flow 2</strong> or that account's existing external browser profile, then click <strong>Add another Google account</strong> and pair from its signed-in studio.</li>
     <li>Use <strong>Hubungkan ulang</strong> if an account needs a fresh session. Sign in with the same account; a different identity is rejected.</li>
     <li>Use <strong>Hapus</strong> to remove an account from the local service. Your normal browser profile is retained.</li>
   </ol>

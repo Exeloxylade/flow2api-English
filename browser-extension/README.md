@@ -1,6 +1,63 @@
 # Flow Account Connector
 
-Install this extension once in the Chrome or Edge profile you use for Google Flow.
+## 1.4.0: remove page-function capture
+
+This version does not register `page-captcha.js`, override `Function.prototype.bind`, capture private CAPTCHA functions, inject CAPTCHA scripts or create page Trusted Types policies. It uses the public CAPTCHA API already loaded by Flow and reports an unavailable or rejected API honestly. The older script remains in the source history/folder but is not registered or executed. Historical notes below describe earlier releases, not current loading behavior.
+
+Keep the same loaded extension folder and click Reload, then refresh the Flow tabs once to remove old in-memory hooks. Pairings are preserved. Migrated folders are updated with a full backup. This is a one-time update step, not an action needed between account failures. Google may still reject automated requests; this change does not hide the connector or bypass verification.
+
+## Background connection protection
+
+The connector protects open Flow tabs from automatic unloading at startup and on its 30-second
+reconnect alarm, before a generation request uses them. Its existing 20-second WebSocket
+heartbeat follows Chrome's documented service-worker keepalive method. Alarm restoration also
+replaces an unacknowledged connection after 65 seconds, including when its interval was delayed.
+Neither action focuses, navigates or reloads a working studio.
+
+`background-monitor.html` is an optional extension tab that may stay in the background. It
+protects Flow tabs every 20 seconds and records a bounded list of aggregate counts locally:
+saved/connected/ready studios, unloaded/frozen tabs and protection failures. It makes no Google
+requests and stores no cookies, account addresses or pairing keys in its samples. The app's
+Open Chromium action opens one monitor if there is none. Keep that monitor tab open while using
+this protection. The popup also has an **Open background connection monitor** link. A frozen tab is reported rather than automatically reloaded during a job.
+
+Keep the Flow app/service, Chromium and the PC running. This cannot keep a Google session
+authenticated after Google expires or rejects it. A browser being open also cannot prevent
+Windows sleep or a network outage. Chrome Memory Saver and Energy Saver remain separate
+from extension worker and account-session state.
+
+Reload the extension once, while idle, to activate changes to its background worker. Existing
+pairings and Google logins remain in the same profile. The monitor page can protect currently
+open tabs before that reload. Do not remove/reinstall the extension or clear the profile.
+
+## 1.3.0: persistent pairing and automatic recovery
+
+Overwrite the files in the same loaded extension folder, reload the extension once, and restart
+the Flow2API service. Keep the extension installed: saved pairings and account bindings remain.
+Chrome/Edge 120 or newer is required. Existing Flow tabs can stay open.
+
+- The connector exchanges heartbeats every 20 seconds. With the updated managed service, missed
+  replies trigger an automatic reconnect using the saved pairing. A restarted extension worker or
+  local server restores saved accounts without another pairing code.
+- Page session data stay in the matching tab's memory when Flow removes its bootstrap globals.
+  Missing or expired data can refresh from that same studio without reopening the tab. Account
+  identity checks remain mandatory; rejected authentication is not treated as ready.
+- A known project address is preserved instead of being overwritten by the projects landing page.
+- The app retries failed readiness checks in the background after transport reconnects.
+
+Pairing persists until the extension's storage or server binding is removed. Google can still expire
+its own login and require sign-in. A transport interruption alone should never require re-pairing.
+The older server remains compatible, but heartbeat acknowledgments require restarting the updated app.
+
+These keepalive and recovery rules follow Chrome's
+[service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
+and [WebSocket guidance](https://developer.chrome.com/docs/extensions/how-to/web-platform/websockets).
+Regression checks: `node --test browser-extension/test/*.test.cjs` from the repository
+root. Server checks: `python -m unittest discover -s tests -p test_browser_bridge.py`.
+
+Install this extension once in each Chrome or Edge profile you use for Google Flow.
+
+The local Windows dashboard includes two independent managed Chromium profiles: **Flow 1** and **Flow 2**. Choose **Browser profile**, then **Open browser**, **Sign in**, or **Connect Google Flow**. Sign-ins and pairings already saved in each profile stay there. The server remembers the profile after a managed pairing and routes **Reconnect Google** to it. All ready accounts remain in the same generation pool; selecting a profile only controls browser actions. Keep both windows open while using their accounts. Existing external Chrome/Edge profiles remain independent; no cookies or connector pairing storage are copied into a managed profile.
 
 1. Extract the connector ZIP into a permanent folder.
 2. Open `edge://extensions` or `chrome://extensions`.
@@ -57,3 +114,47 @@ Update: overwrite the files in the same folder, then click Reload on the extensi
 ## 1.2.2: studio check
 
 - A Flow tab on the start or sign-in page has no studio data, so requests failed with page_not_ready. The connector now checks for the studio and, if needed, moves that account's tab to its last studio page (or the projects list) before it is used. The hotkey opens tabs straight on the studio.
+
+
+## 1.2.3: account-specific studio recovery
+
+- Preserve `/u/<account>/projects` and `/u/<account>/project/<id>` addresses when remembering or recovering a studio.
+- Open an existing project in the same account when its project list cannot supply generation session data.
+- Keep account identity checks before routing requests. A live browser connection does not by itself prove that requests work.
+
+Update the files in the folder your browser actually loaded (Extensions → Flow Account Connector → Details → Loaded from), then click Reload. Keep the existing extension installed to retain pairings.
+
+Run `node --test test/routing.test.cjs` from this connector folder for the offline routing regression check.
+
+## 1.2.4: truthful readiness and account checks
+
+- The green badge and dots require a loaded Flow studio with the matching signed-in account, plus
+  an authenticated connection to the app. An open websocket alone no longer makes an account green.
+- The popup distinguishes a connected connector from an unloaded studio. Reading status never opens
+  or navigates tabs.
+- Existing connections revalidate their Flow tab during restoration. Loaded project lists with the
+  required session data work directly; lists missing those data can recover to an existing project,
+  including when its link appears after the list loads.
+- In Automated Lunch Free, **Check accounts** now performs fresh credit/session verification for all
+  connected accounts in parallel. Regular background status polling remains passive. This check does
+  not generate images or video.
+
+Reload the extension in its existing folder and restart the app. Pairings remain saved.
+Offline regression checks: `node --test test/*.test.cjs`.
+
+## 1.2.5: reconnect without waiting for studio readiness
+
+The authenticated local connection now restores independently of page readiness. Previously a missing
+studio field could prevent the socket from connecting, leaving the app unable to send Check accounts
+requests that would recover the studio. The badge still requires a loaded, matching studio before
+turning green. Every actual request still checks the account identity and studio data before execution.
+Reload the existing extension once; open Flow tabs and saved pairings are kept.
+
+## 1.2.6: keep live status and tab ids current
+
+- The popup refreshes while it is open, including after a reconnect. Connected-but-loading studios
+  use amber and explicitly say they are connected to the app.
+- Restoration keeps the current working tab id instead of replacing it with an old saved id. Status
+  can find an already open replacement tab without navigating, waking or opening any tab.
+- New tab ids are saved. Parallel account metadata writes are serialized so one account cannot
+  overwrite another account's update.

@@ -17,7 +17,7 @@ from src.services.token_manager import TokenManager
 
 class BrowserBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_captcha_failure_categories_have_safe_actionable_messages(self):
-        for code, expected in [('captcha_native_reload_required', 'startup integration'),
+        for code, expected in [('captcha_native_reload_required', 'public CAPTCHA'),
                                ('captcha_script_failed', 'library could not load'),
                                ('captcha_script_policy', 'security policy'),
                                ('captcha_library_unavailable', 'public API'),
@@ -154,7 +154,9 @@ class BrowserBridgeTests(unittest.IsolatedAsyncioTestCase):
             names = bundle.namelist()
         self.assertIn('Flow-Account-Connector/background.js', names)
         self.assertIn('Flow-Account-Connector/page-bridge.js', names)
-        self.assertIn('Flow-Account-Connector/page-captcha.js', names)
+        for name in ('page-session.js', 'background-monitor.html', 'background-monitor.js'):
+            self.assertIn('Flow-Account-Connector/' + name, names)
+        self.assertNotIn('Flow-Account-Connector/page-captcha.js', names)
 
 
 if __name__ == '__main__':
@@ -162,6 +164,41 @@ if __name__ == '__main__':
 
 
 class BrowserBridgeSocketTests(unittest.TestCase):
+    def test_initial_studio_failure_recovers_on_same_authenticated_socket(self):
+        import threading
+        import types
+        recovered = threading.Event()
+        calls = []
+        real_sleep = asyncio.sleep
+
+        async def refresh(account_id):
+            calls.append(account_id)
+            if len(calls) == 1:
+                raise RuntimeError('Studio is still loading')
+            recovered.set()
+            return 42
+
+        async def retry_sleep(seconds):
+            self.assertEqual(seconds, 60)
+            await real_sleep(0)
+
+        secret = 'a' * 64
+        token = Token(id=77, st='marker', email='a@example.com', browser_bridge_hash=hashlib.sha256(secret.encode()).hexdigest())
+        db = SimpleNamespace(get_token=AsyncMock(return_value=token))
+        manager = SimpleNamespace(refresh_credits=refresh)
+        clock = types.SimpleNamespace(wait_for=asyncio.wait_for, create_task=asyncio.create_task, sleep=retry_sleep, TimeoutError=asyncio.TimeoutError)
+        app = FastAPI(); app.include_router(admin.router)
+        with patch.object(admin, 'db', db), patch.object(admin, 'token_manager', manager), patch.object(admin, 'asyncio', clock):
+            with TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 1234)) as client:
+                with client.websocket_connect('ws://127.0.0.1/api/browser-session/ws', headers={'origin': 'chrome-extension://' + 'b' * 32}) as ws:
+                    ws.send_json({'account_id': 77, 'secret': secret})
+                    self.assertTrue(ws.receive_json()['heartbeat'])
+                    self.assertTrue(recovered.wait(timeout=2), 'readiness retries after the original studio becomes available')
+                    ws.send_json({'type': 'ping'})
+                    self.assertEqual(ws.receive_json(), {'type': 'pong'})
+        self.assertEqual(calls, [77, 77])
+        self.assertFalse(browser_bridge.is_online(77))
+
     def test_socket_requires_extension_origin_and_matching_account_capability(self):
         secret = 'a' * 64
         token = Token(id=77, st='marker', email='a@example.com', browser_bridge_hash=hashlib.sha256(secret.encode()).hexdigest())
@@ -178,6 +215,9 @@ class BrowserBridgeSocketTests(unittest.TestCase):
                 self.assertFalse(browser_bridge.is_online(77))
                 with client.websocket_connect('ws://127.0.0.1/api/browser-session/ws', headers={'origin': 'chrome-extension://' + 'b' * 32}) as ws:
                     ws.send_json({'account_id': 77, 'secret': secret})
-                    self.assertEqual(ws.receive_json(), {'type': 'ready'})
+                    self.assertEqual(ws.receive_json(), {'type': 'ready', 'heartbeat': True})
                     self.assertTrue(browser_bridge.is_online(77))
+                    for _ in range(3):
+                        ws.send_json({'type': 'ping'})
+                        self.assertEqual(ws.receive_json(), {'type': 'pong'})
             self.assertFalse(browser_bridge.is_online(77))

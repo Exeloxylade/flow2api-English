@@ -46,7 +46,9 @@ class ExtensionLogin(DashboardLogin):
             self._report('error', 'Pairing expired. Click Connect to create a new code.', pairing_code=None, error_code='pairing_invalid')
         return {**self.state, 'busy': self.state['phase'] in ('login', 'saving'), 'supported': True}
 
-    async def start(self, register, *, email=None, account_id=None):
+    async def start(self, register, *, email=None, account_id=None, browser_profile=None):
+        if browser_profile is not None and browser_profile not in ('flow1', 'flow2'):
+            raise DashboardSetupError('Choose Flow 1 or Flow 2.')
         if self.status()['busy']:
             raise DashboardSetupError('Finish or cancel the current connection first.')
         self._token = secrets.token_hex(32)
@@ -56,6 +58,7 @@ class ExtensionLogin(DashboardLogin):
             'job_id': str(uuid4()), 'phase': 'login', 'account': None,
             'pairing_code': f'{self.port}:{self._token}',
             'message': 'Sign in to Flow in your own browser. Paste this code into Flow Account Connector and click Connect this account. The code expires in 10 minutes.',
+            **({'browser_profile': browser_profile} if browser_profile else {}),
         }
         return self.status()
 
@@ -79,6 +82,9 @@ class ExtensionLogin(DashboardLogin):
             result = await asyncio.wait_for(
                 self._register(email, cookies, self._account_id, True, **options), timeout=120
             )
+            if self.state.get('browser_profile'):
+                from .managed_browser import managed_browser
+                managed_browser.remember_profile(result['account']['id'], self.state['browser_profile'])
             self._report('ready', 'Account connected. Automatic session refresh is enabled.', account=result['account'])
         except Exception as exc:
             # Only fixed categories cross the local API; never expose exception text.

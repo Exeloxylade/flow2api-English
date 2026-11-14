@@ -24,6 +24,7 @@ from .services.load_balancer import LoadBalancer
 from .services.concurrency_manager import ConcurrencyManager
 from .services.generation_handler import GenerationHandler
 from .api import routes, admin
+from .services.managed_browser import CONNECTOR_FILES, managed_browser
 
 
 _LOCAL_NO_PROXY_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -236,6 +237,7 @@ async def lifespan(app: FastAPI):
     # Shutdown
     print("Flow2API Shutting down...")
     await admin.dashboard_login.close()
+    await managed_browser.close()
     # Stop file cache cleanup task
     await generation_handler.file_cache.stop_cleanup_task()
     # Stop auto-unban task
@@ -373,7 +375,7 @@ async def connector_download():
     folder = Path(__file__).resolve().parent.parent / 'browser-extension'
     bundle = io.BytesIO()
     with zipfile.ZipFile(bundle, 'w', zipfile.ZIP_DEFLATED) as archive:
-        for name in ('manifest.json', 'popup.html', 'popup.css', 'connector.js', 'popup.js', 'background.js', 'page-bridge.js', 'page-captcha.js', 'README.md'):
+        for name in CONNECTOR_FILES:
             archive.write(folder / name, 'Flow-Account-Connector/' + name)
     return Response(bundle.getvalue(), media_type='application/zip', headers={
         'Content-Disposition': 'attachment; filename="Flow-Account-Connector.zip"',
