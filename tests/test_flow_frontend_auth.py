@@ -92,7 +92,7 @@ class FlowFrontendCookieTests(unittest.TestCase):
             ]
         )
 
-        with self.assertRaisesRegex(ValueError, "Google Cookies 不完整"):
+        with self.assertRaisesRegex(ValueError, "Google Cookies are incomplete"):
             validate_flow_cookie_storage(cookies)
 
     def test_plain_cookie_header_preserves_duplicate_names(self):
@@ -191,7 +191,7 @@ class FlowFrontendLoginValidationTests(unittest.IsolatedAsyncioTestCase):
     async def test_st_to_at_rejects_incomplete_cookie_before_rpc(self):
         client = FlowClient(proxy_manager=None)
 
-        with self.assertRaisesRegex(ValueError, "Google Cookies 不完整"):
+        with self.assertRaisesRegex(ValueError, "Google Cookies are incomplete"):
             await client.st_to_at(google_cookies="OSID=flow-session")
 
     async def test_rpc_serializes_cookies_for_each_actual_url(self):
