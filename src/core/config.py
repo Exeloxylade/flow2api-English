@@ -192,11 +192,11 @@ class Config:
     @property
     def flow_image_launch_stagger_ms(self) -> int:
         """Minimum interval (ms) between image generation launches to avoid burst flags."""
-        value = self._config.get("flow", {}).get("image_launch_stagger_ms", 1500)
+        value = self._config.get("flow", {}).get("image_launch_stagger_ms", 3000)
         try:
-            return max(0, min(15000, int(value)))
+            return max(0, min(30000, int(value)))
         except Exception:
-            return 1500
+            return 3000
 
     @property
     def flow_video_slot_wait_timeout(self) -> float:
@@ -228,11 +228,11 @@ class Config:
     @property
     def flow_video_launch_stagger_ms(self) -> int:
         """Minimum interval (ms) between video generation launches to avoid burst flags."""
-        value = self._config.get("flow", {}).get("video_launch_stagger_ms", 2000)
+        value = self._config.get("flow", {}).get("video_launch_stagger_ms", 4000)
         try:
-            return max(0, min(15000, int(value)))
+            return max(0, min(30000, int(value)))
         except Exception:
-            return 2000
+            return 4000
 
     @property
     def poll_interval(self) -> float:

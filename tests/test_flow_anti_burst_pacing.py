@@ -96,7 +96,7 @@ class FlowAntiBurstPacingTests(unittest.IsolatedAsyncioTestCase):
                         google_cookies="SID=ok",
                     )
                 spy.assert_called_once()
-            self.assertGreater(self.client._unusual_activity_cooldown_until, time.monotonic())
+            self.assertGreaterEqual(self.client._unusual_activity_cooldown_until, time.monotonic() + 25.0)
         finally:
             if prev_stagger is None:
                 flow_cfg.pop("image_launch_stagger_ms", None)

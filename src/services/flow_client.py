@@ -1167,9 +1167,9 @@ class _FlowClientBase(FlowFrontendMixin):
             self._launch_gate_lock = lock
         return lock
 
-    def note_unusual_activity(self, cooldown_seconds: float = 8.0) -> None:
-        """Apply a short shared pacing pause after Flow flags unusual activity."""
-        seconds = max(0.0, min(30.0, float(cooldown_seconds or 0.0)))
+    def note_unusual_activity(self, cooldown_seconds: float = 30.0) -> None:
+        """Apply a shared pacing pause after Flow flags unusual activity."""
+        seconds = max(0.0, min(120.0, float(cooldown_seconds or 0.0)))
         if seconds <= 0.0:
             return
         until = time.monotonic() + seconds
