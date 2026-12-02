@@ -885,7 +885,23 @@ async def create_chat_completion(
     raw_request: Request,
     api_key: str = Depends(verify_api_key_flexible),
 ):
-    """OpenAI-compatible unified generation endpoint."""
+    """OpenAI-shaped image/video generation endpoint, not an LLM tool router."""
+    extras = request.model_extra or {}
+    for definitions_field, choice_field in (("tools", "tool_choice"), ("functions", "function_call")):
+        definitions = extras.get(definitions_field)
+        choice = extras.get(choice_field)
+        if definitions not in (None, []) and not (isinstance(definitions, list) and choice == "none"):
+            field = definitions_field
+        elif choice not in (None, "none", "auto"):
+            field = choice_field
+        else:
+            continue
+        return JSONResponse(status_code=400, content={"error": {
+            "message": "Flow2API generates images and videos; it does not execute LLM tools. Send a media model and a user prompt without tool fields.",
+            "type": "invalid_request_error",
+            "code": "unsupported_tool_calling",
+            "param": field,
+        }})
     try:
         normalized = await _normalize_openai_request(request)
         if not normalized.prompt:

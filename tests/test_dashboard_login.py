@@ -140,6 +140,8 @@ class LocalLauncherTests(unittest.TestCase):
             ensure_configuration(root);file=root/'config/setting.toml';original=file.read_text();config=tomllib.loads(original)
             self.assertEqual(config['server']['host'],'127.0.0.1');self.assertEqual(config['captcha']['captcha_method'],'personal')
             self.assertNotEqual(config['global']['admin_password'],'admin');self.assertNotEqual(config['global']['api_key'],'example')
+            if os.name != 'nt':
+                self.assertEqual(file.stat().st_mode & 0o777, 0o600)
             ensure_configuration(root);self.assertEqual(file.read_text(),original)
 
 if __name__=='__main__':unittest.main()

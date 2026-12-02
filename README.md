@@ -6,6 +6,8 @@ Flow2API exposes an OpenAI-compatible API for Google Flow image and video genera
 
 The login page, account management panel, settings, request logs, model test page, and bundled Captcha Worker settings are in English. The original upstream documentation is preserved in [README.zh-CN.md](README.zh-CN.md). The MIT license and original copyright notices are retained in [LICENSE](LICENSE).
 
+**Running without a desktop?** Follow the [headless setup and image/video CLI guide](docs/headless-setup.md). Flow2API is a media backend: use the CLI or call its media endpoint directly, not as an LLM provider for function calling.
+
 ## Easy local Windows setup
 
 1. Extract the Windows portable package and double-click **START - WIN.bat**. Keep its console window open while using Flow2API.
