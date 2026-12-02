@@ -64,8 +64,9 @@ class _FlowClientBase(FlowFrontendMixin):
             "sec-fetch-mode": "cors",
             "sec-fetch-site": "cross-site",
         }
-        # 发车策略改为“请求到就发”：
-        # 不在 flow2api 本地对提交做批次整形或排队，避免把同批请求打成阶梯。
+        self._launch_gate_lock: Optional[asyncio.Lock] = None
+        self._last_launch_at: Dict[str, float] = {"image": 0.0, "video": 0.0}
+        self._unusual_activity_cooldown_until: float = 0.0
 
     def _generate_user_agent(self, account_id: str = None) -> str:
         """基于账号ID生成固定的 User-Agent
@@ -1159,16 +1160,62 @@ class _FlowClientBase(FlowFrontendMixin):
                 f"Flow video API request timed out after {timeout}s"
             ) from exc
 
+    def _get_launch_gate_lock(self) -> asyncio.Lock:
+        lock = getattr(self, "_launch_gate_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._launch_gate_lock = lock
+        return lock
+
+    def note_unusual_activity(self, cooldown_seconds: float = 8.0) -> None:
+        """Apply a short shared pacing pause after Flow flags unusual activity."""
+        seconds = max(0.0, min(30.0, float(cooldown_seconds or 0.0)))
+        if seconds <= 0.0:
+            return
+        until = time.monotonic() + seconds
+        current = float(getattr(self, "_unusual_activity_cooldown_until", 0.0) or 0.0)
+        if until > current:
+            self._unusual_activity_cooldown_until = until
+
+    async def _acquire_launch_gate(
+        self,
+        kind: str,
+        stagger_ms: int,
+    ) -> tuple[bool, int, int]:
+        """Serialize generation starts with configurable stagger and cooldown pacing."""
+        lock = self._get_launch_gate_lock()
+        last_map = getattr(self, "_last_launch_at", None)
+        if last_map is None:
+            last_map = {"image": 0.0, "video": 0.0}
+            self._last_launch_at = last_map
+        stagger_seconds = max(0.0, float(stagger_ms or 0) / 1000.0)
+        async with lock:
+            now = time.monotonic()
+            last_at = float(last_map.get(kind, 0.0) or 0.0)
+            target = now
+            if stagger_seconds > 0.0 and last_at > 0.0:
+                target = max(target, last_at + stagger_seconds)
+            cooldown_until = float(getattr(self, "_unusual_activity_cooldown_until", 0.0) or 0.0)
+            if cooldown_until > now:
+                target = max(target, cooldown_until)
+            waited_ms = 0
+            if target > now:
+                await asyncio.sleep(target - now)
+                after = time.monotonic()
+                waited_ms = max(0, int(round((after - now) * 1000)))
+                last_map[kind] = after
+            else:
+                last_map[kind] = now
+            return True, 0, waited_ms
+
     async def _acquire_image_launch_gate(
         self,
         token_id: Optional[int],
         token_image_concurrency: Optional[int],
     ) -> tuple[bool, int, int]:
-        """图片请求不再做本地发车排队，直接进入取 token 并提交上游。"""
-        return True, 0, 0
+        return await self._acquire_launch_gate("image", config.flow_image_launch_stagger_ms)
 
     async def _release_image_launch_gate(self, token_id: Optional[int]):
-        """保留接口形状，当前无需释放任何本地发车状态。"""
         return
 
     async def _acquire_video_launch_gate(
@@ -1176,11 +1223,9 @@ class _FlowClientBase(FlowFrontendMixin):
         token_id: Optional[int],
         token_video_concurrency: Optional[int],
     ) -> tuple[bool, int, int]:
-        """视频请求不再做本地发车排队，直接进入取 token 并提交上游。"""
-        return True, 0, 0
+        return await self._acquire_launch_gate("video", config.flow_video_launch_stagger_ms)
 
     async def _release_video_launch_gate(self, token_id: Optional[int]):
-        """保留接口形状，当前无需释放任何本地发车状态。"""
         return
 
     async def _make_image_generation_request(
@@ -1938,6 +1983,7 @@ class _FlowClientBase(FlowFrontendMixin):
                             aspect_ratio=aspect_ratio,
                             recaptcha_token=recaptcha_token,
                             session_id=str(uuid.uuid4()).upper(),
+                            image_inputs=image_inputs,
                         ),
                         cookie_header="",
                         timeout=max(config.flow_image_request_timeout, 90),

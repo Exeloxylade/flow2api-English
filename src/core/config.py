@@ -191,12 +191,12 @@ class Config:
 
     @property
     def flow_image_launch_stagger_ms(self) -> int:
-        """图片请求前置发车间隔(毫秒)，用于平滑同批突发。"""
-        value = self._config.get("flow", {}).get("image_launch_stagger_ms", 0)
+        """Minimum interval (ms) between image generation launches to avoid burst flags."""
+        value = self._config.get("flow", {}).get("image_launch_stagger_ms", 1500)
         try:
-            return max(0, min(5000, int(value)))
+            return max(0, min(15000, int(value)))
         except Exception:
-            return 0
+            return 1500
 
     @property
     def flow_video_slot_wait_timeout(self) -> float:
@@ -227,12 +227,12 @@ class Config:
 
     @property
     def flow_video_launch_stagger_ms(self) -> int:
-        """视频请求前置发车间隔(毫秒)，用于平滑同批突发。"""
-        value = self._config.get("flow", {}).get("video_launch_stagger_ms", 0)
+        """Minimum interval (ms) between video generation launches to avoid burst flags."""
+        value = self._config.get("flow", {}).get("video_launch_stagger_ms", 2000)
         try:
-            return max(0, min(5000, int(value)))
+            return max(0, min(15000, int(value)))
         except Exception:
-            return 0
+            return 2000
 
     @property
     def poll_interval(self) -> float:

@@ -405,11 +405,27 @@ class CurrentFlowClientMixin:
             started_at = time.time()
             browser_id = None
             submission_accepted = False
+            launch_gate_acquired = False
             attempt = {
                 "attempt": retry_attempt + 1, "recaptcha_ok": False,
                 "image_model_name": model_name,
             }
             try:
+                acquire_gate = getattr(self, "_acquire_image_launch_gate", None)
+                if callable(acquire_gate):
+                    (
+                        launch_ok,
+                        launch_queue_ms,
+                        launch_stagger_ms,
+                    ) = await acquire_gate(
+                        token_id=token_id,
+                        token_image_concurrency=token_image_concurrency,
+                    )
+                    attempt["launch_queue_ms"] = launch_queue_ms
+                    attempt["launch_stagger_ms"] = launch_stagger_ms
+                    if not launch_ok:
+                        raise RuntimeError("Image launch queue wait timeout")
+                    launch_gate_acquired = True
                 if progress_callback:
                     await progress_callback("solving_image_captcha", 38)
                 # The selected captcha provider supplies a token; the main
@@ -453,8 +469,16 @@ class CurrentFlowClientMixin:
                 return result, session_id, trace
             except Exception as error:
                 last_error = error
+                error_text = str(error)
+                if (
+                    "PUBLIC_ERROR_UNUSUAL_ACTIVITY" in error_text
+                    or "TOO_MUCH_TRAFFIC" in error_text
+                ):
+                    notifier = getattr(self, "note_unusual_activity", None)
+                    if callable(notifier):
+                        notifier()
                 attempt["success"] = False
-                attempt["error"] = str(error)[:240]
+                attempt["error"] = error_text[:240]
                 attempt["duration_ms"] = int((time.time() - started_at) * 1000)
                 trace["generation_attempts"].append(attempt)
                 if paired_browser:
@@ -484,6 +508,10 @@ class CurrentFlowClientMixin:
                 if retry_attempt >= max_retries - 1:
                     raise
             finally:
+                if launch_gate_acquired:
+                    release_gate = getattr(self, "_release_image_launch_gate", None)
+                    if callable(release_gate):
+                        await release_gate(token_id)
                 if isinstance(browser_id, str) and ":lease-" in browser_id:
                     await self._notify_browser_captcha_request_finished(
                         browser_id, success=submission_accepted,
@@ -562,7 +590,21 @@ class CurrentFlowClientMixin:
         last_error: Optional[Exception] = None
         for retry_attempt in range(attempt_budget):
             browser_id = None
+            launch_gate_acquired = False
             try:
+                acquire_gate = getattr(self, "_acquire_video_launch_gate", None)
+                if callable(acquire_gate):
+                    (
+                        launch_ok,
+                        _,
+                        _,
+                    ) = await acquire_gate(
+                        token_id=token_id,
+                        token_video_concurrency=token_video_concurrency,
+                    )
+                    if not launch_ok:
+                        raise RuntimeError("Video launch queue wait timeout")
+                    launch_gate_acquired = True
                 token, browser_id = await self._get_recaptcha_token(
                     project_id,
                     action="VIDEO_GENERATION",
@@ -606,6 +648,13 @@ class CurrentFlowClientMixin:
             except Exception as error:
                 last_error = error
                 error_text = str(error)
+                if (
+                    "PUBLIC_ERROR_UNUSUAL_ACTIVITY" in error_text
+                    or "TOO_MUCH_TRAFFIC" in error_text
+                ):
+                    notifier = getattr(self, "note_unusual_activity", None)
+                    if callable(notifier):
+                        notifier()
                 if "MODEL_ACCESS_DENIED" in error_text or "PUBLIC_ERROR_UNUSUAL_ACTIVITY" in error_text:
                     raise
                 missing_model = bool(
@@ -620,6 +669,10 @@ class CurrentFlowClientMixin:
                 if paired_browser or fallback_used or retry_attempt >= max_retries - 1:
                     raise
             finally:
+                if launch_gate_acquired:
+                    release_gate = getattr(self, "_release_video_launch_gate", None)
+                    if callable(release_gate):
+                        await release_gate(token_id)
                 await self._notify_browser_captcha_request_finished(browser_id)
         raise last_error or RuntimeError("Flow frontend video generation failed")
 
