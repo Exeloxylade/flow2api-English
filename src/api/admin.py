@@ -1202,7 +1202,7 @@ def _ensure_local_dashboard(request: Request):
         if request.headers.get("sec-fetch-site") == "cross-site":
             raise ValueError()
     except (ValueError, AttributeError):
-        raise HTTPException(status_code=403, detail="Open the dashboard on this Windows computer using localhost to connect an account") from None
+        raise HTTPException(status_code=403, detail="Open the dashboard through the Flow2API loopback address to connect an account. Cross-origin requests are not supported.") from None
 
 
 @browser_session_router.get("/api/browser-login/status")

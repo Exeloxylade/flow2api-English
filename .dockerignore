@@ -44,11 +44,17 @@ ENV/
 *~
 .DS_Store
 
-# Project specific
-data/*.db
-data/*.db-journal
-tmp/*
-logs/*
+# Project-specific private runtime state (mount at runtime if needed)
+config/setting.toml
+config/.setting.toml.*.tmp
+config/setting_warp.toml
+data/
+browser_data/
+browser_data_rt/
+.runtime/
+tmp/
+logs.txt
+logs/
 *.log
 
 # Docker

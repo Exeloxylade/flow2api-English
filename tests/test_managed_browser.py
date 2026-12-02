@@ -29,7 +29,8 @@ class ManagedBrowserTests(unittest.IsolatedAsyncioTestCase):
         platform.start(); self.addCleanup(platform.stop)
 
     async def launch(self, profile='flow1', sign_in=False):
-        with patch.object(module.subprocess, 'Popen') as opened:
+        # The fixture pretends to be Windows, even if unittest runs on Linux.
+        with patch.object(module.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), patch.object(module.subprocess, 'Popen') as opened:
             self.browser.open(profile, sign_in)
             await self.browser.task
         self.assertEqual(self.browser.status()['phase'], 'ready')
