@@ -1,6 +1,7 @@
 importScripts('page-session.js', 'page-bridge.js');
 
 const connections = new Map();
+const verifiedTabs = new Map();
 const backgroundHealth = {disconnects: 0, lastCloseCode: null, lastDisconnectAt: null, lastMaintenanceAt: null, protectedTabs: 0};
 let restoring = false;
 let bindingWrites = Promise.resolve();
@@ -22,21 +23,68 @@ function rememberTab(binding, tabId) {
     if (saved && saved.email === binding.email && saved.secret === binding.secret) saved.tab_id = tabId;
   });
 }
+function clearTabSession(tabId) {
+  verifiedTabs.delete(tabId);
+}
 const STUDIO = /^\/(?:u\/\d+\/)?(projects|project\/[a-f0-9-]{36})(\/|$)/i;
-// What a tab shows: its signed-in account, its address, and whether the studio is loaded
-// (the same page data runFlowOperation needs; a start or sign-in page has no studio data).
-const tabInfo = async (id, recover = false) => {
-  let timer;
-  try {
-    const tab = await chrome.tabs.get(id);
-    if (tab.discarded || tab.status !== 'complete') return null;
-    const [value] = await Promise.race([
-      chrome.scripting.executeScript({target: {tabId: id}, world: 'MAIN', func: installFlowSession, args: [recover]}),
-      new Promise(resolve => { timer = setTimeout(() => resolve([]), recover ? 14000 : 2000); })
-    ]);
-    return value?.result || null;
-  } catch { return null; }
-  finally { clearTimeout(timer); }
+// What a tab shows: its signed-in account, its address, and whether the studio is loaded.
+// Reads occur cleanly without leaving any global objects on page window.
+const tabInfo = async (id, recover = false, probeCache = null) => {
+  if (probeCache && !recover && probeCache.has(id)) return probeCache.get(id);
+  const run = async () => {
+    let timer;
+    try {
+      const tab = await chrome.tabs.get(id);
+      if (tab.discarded || tab.status !== 'complete') return null;
+      const [value] = await Promise.race([
+        chrome.scripting.executeScript({target: {tabId: id}, world: 'MAIN', func: readFlowPageState}),
+        new Promise(resolve => { timer = setTimeout(() => resolve([]), recover ? 14000 : 2000); })
+      ]);
+      const snap = value?.result || null;
+      if (!snap) return null;
+      // Preserve test mocks / legacy shape where executeScript returns { email, studio, href, projectHref } directly.
+      if (!Object.hasOwn(snap, 'hasSession')) {
+        if (snap.studio && snap.email) verifiedTabs.set(id, {email: snap.email, selector: null, verified: true, lastRefreshAt: Date.now()});
+        else if (snap.studio === false && verifiedTabs.has(id)) verifiedTabs.delete(id);
+        return snap;
+      }
+      const prev = verifiedTabs.get(id);
+      if (prev && (prev.selector !== snap.selector || (snap.email && snap.email !== prev.email))) {
+        verifiedTabs.delete(id);
+      }
+      if (snap.hasSession) {
+        verifiedTabs.set(id, {
+          email: snap.email, selector: snap.selector, verified: true,
+          verifiedAt: Date.now(), lastRefreshAt: prev?.lastRefreshAt || 0
+        });
+        return {email: snap.email, href: snap.href, projectHref: snap.projectHref, studio: snap.studioPath};
+      }
+      const current = verifiedTabs.get(id);
+      if (current?.verified && current.email && current.selector === snap.selector && (!snap.email || snap.email === current.email)) {
+        return {email: current.email, href: snap.href, projectHref: snap.projectHref, studio: snap.studioPath};
+      }
+      if (recover && snap.studioPath && (!current?.lastRefreshAt || Date.now() - current.lastRefreshAt > 60000)) {
+        verifiedTabs.set(id, {email: snap.email, selector: snap.selector, verified: false, lastRefreshAt: Date.now()});
+        let rTimer;
+        try {
+          const [rec] = await Promise.race([
+            chrome.scripting.executeScript({target: {tabId: id}, world: 'ISOLATED', func: recoverFlowPageMetadata, args: [snap.email]}),
+            new Promise(resolve => { rTimer = setTimeout(() => resolve([]), 12500); })
+          ]);
+          const recovered = rec?.result || null;
+          if (recovered?.studio && recovered.email) {
+            verifiedTabs.set(id, {email: recovered.email, selector: recovered.selector, verified: true, verifiedAt: Date.now(), lastRefreshAt: Date.now()});
+            return {email: recovered.email, href: recovered.href, projectHref: snap.projectHref, studio: true};
+          }
+        } finally { clearTimeout(rTimer); }
+      }
+      return {email: snap.email, href: snap.href, projectHref: snap.projectHref, studio: false};
+    } catch { return null; }
+    finally { clearTimeout(timer); }
+  };
+  const pending = run();
+  if (probeCache && !recover) probeCache.set(id, pending);
+  return pending;
 };
 const identityInTab = async id => (await tabInfo(id))?.email || '';
 
@@ -53,15 +101,15 @@ async function findAccountTab(binding) {
 
 // Inspect only: popup/status checks can find an already open replacement tab
 // without waking, opening, navigating or otherwise controlling browser tabs.
-async function inspectAccountTabs(binding) {
+async function inspectAccountTabs(binding, sharedTabs = null, probeCache = null) {
   const candidates = [];
-  const own = await tabInfo(binding.tab_id);
+  const own = await tabInfo(binding.tab_id, false, probeCache);
   if (own?.email === binding.email) candidates.push({id: binding.tab_id, info: own});
-  const tabs = await chrome.tabs.query({url: 'https://flow.google.com/*'});
-  tabs.sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || (b.lastAccessed || 0) - (a.lastAccessed || 0));
-  for (const tab of tabs) {
+  const tabs = sharedTabs || await chrome.tabs.query({url: 'https://flow.google.com/*'});
+  const sorted = [...tabs].sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || (b.lastAccessed || 0) - (a.lastAccessed || 0));
+  for (const tab of sorted) {
     if (tab.id === binding.tab_id || tab.discarded) continue;
-    const info = await tabInfo(tab.id);
+    const info = await tabInfo(tab.id, false, probeCache);
     if (info?.email === binding.email) candidates.push({id: tab.id, info});
   }
   return candidates;
@@ -167,7 +215,9 @@ async function dispatchBoundRequest(binding, job) {
         await rememberTab(binding, tabId);
         executing = true;
         const [value] = await chrome.scripting.executeScript({target: {tabId}, world: 'MAIN', func: runFlowOperation, args: [job]});
-        return value?.result || {success: false, error_code: 'page_not_ready'};
+        const outcome = value?.result || {success: false, error_code: 'page_not_ready'};
+        if (outcome.error_code === 'authentication_required') clearTabSession(tabId);
+        return outcome;
       })(),
       new Promise(resolve => { timer = setTimeout(() => { expired = true; resolve({success: false, error_code: executing ? 'request_timeout' : 'page_not_ready'}); }, budget); })
     ]);
@@ -209,9 +259,8 @@ async function connectBinding(binding) {
           if (socket.readyState !== WebSocket.OPEN) return;
           if (live.heartbeatSupported && Date.now() - live.lastAck > 65000) { socket.close(); return; }
           try { socket.send(JSON.stringify({type: 'ping'})); } catch { socket.close(); }
-          queueBadgeUpdate();
         }, 20000);
-        void updateBadge();
+        queueBadgeUpdate();
         resolve(); return;
       }
       if (job.type === 'pong') { live.lastAck = Date.now(); return; }
@@ -226,7 +275,7 @@ async function connectBinding(binding) {
       backgroundHealth.lastDisconnectAt = Date.now();
       clearTimeout(timer); clearInterval(heartbeat);
       if (connections.get(key)?.socket === socket) { connections.delete(key); scheduleRetry(); }
-      void updateBadge();
+      queueBadgeUpdate();
       reject(new Error('Bridge closed'));
     };
   });
@@ -236,14 +285,24 @@ async function connectBinding(binding) {
 async function restoreBindings() {
   if (restoring) return;
   restoring = true;
+  let newConnections = false;
   try {
     const {flowBridgeAccounts = {}} = await chrome.storage.local.get('flowBridgeAccounts');
     await protectFlowTabs();
+    const entries = Object.entries(flowBridgeAccounts);
+    const hadMissing = entries.some(([key]) => {
+      const prev = connections.get(key);
+      return !prev || !prev.authenticated || prev.socket.readyState !== WebSocket.OPEN;
+    });
     // Old/deleted pairings and suspended tabs must not delay a valid account.
-    const results = await Promise.allSettled(Object.values(flowBridgeAccounts).map(connectBinding));
+    const results = await Promise.allSettled(entries.map(([, binding]) => connectBinding(binding)));
     const missing = results.filter(r => r.status === 'rejected').length;
     if (missing) scheduleRetry(); else retryDelay = 2000;
-  } finally { restoring = false; void updateBadge(); }
+    newConnections = hadMissing;
+  } finally {
+    restoring = false;
+    if (newConnections || !badgeUpdatedAt || Date.now() - badgeUpdatedAt > 45000) void updateBadge();
+  }
 }
 
 // Fast reconnect: when the local server restarts (the app was reopened), try again after 2 s,
@@ -264,6 +323,7 @@ async function savedBindings() {
 /** Badge counts loaded, account-matching studios; a websocket alone is not ready. */
 let badgeRevision = 0;
 let badgeTimer = null;
+let badgeUpdatedAt = 0;
 function queueBadgeUpdate() {
   if (badgeTimer) return;
   badgeTimer = setTimeout(() => { badgeTimer = null; void updateBadge(); }, 300);
@@ -273,6 +333,7 @@ async function updateBadge(accounts) {
   try {
     const all = accounts || await bindingStatus();
     if (revision !== badgeRevision) return;
+    badgeUpdatedAt = Date.now();
     const live = all.filter(a => a.ready).length;
     await chrome.action.setBadgeText({text: all.length ? `${live}/${all.length}` : ''});
     await chrome.action.setBadgeBackgroundColor({color: all.length && live === all.length ? '#2e7d32' : '#b9341b'});
@@ -282,13 +343,19 @@ async function updateBadge(accounts) {
 
 async function bindingStatus() {
   const all = await savedBindings();
+  const probeCache = new Map();
+  let sharedTabsPromise = null;
+  const sharedTabs = () => {
+    if (!sharedTabsPromise) sharedTabsPromise = chrome.tabs.query({url: 'https://flow.google.com/*'});
+    return sharedTabsPromise;
+  };
   return Promise.all(all.map(async ({key, binding}) => {
     const live = connections.get(key);
     const connected = !!live?.authenticated && live.socket.readyState === WebSocket.OPEN;
     // Status reads never navigate or open tabs. Recovery belongs to reconnect/check requests.
-    let info = connected ? await tabInfo(live.binding.tab_id) : null;
+    let info = connected ? await tabInfo(live.binding.tab_id, false, probeCache) : null;
     if (connected && (info?.email !== binding.email || !info.studio)) {
-      const replacement = (await inspectAccountTabs(live.binding)).find(c => c.info.studio);
+      const replacement = (await inspectAccountTabs(live.binding, await sharedTabs(), probeCache)).find(c => c.info.studio);
       if (replacement) {
         info = replacement.info;
         await rememberTab(live.binding, replacement.id);
@@ -352,10 +419,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   return true;
 });
 chrome.tabs.onRemoved.addListener(tabId => {
+  clearTabSession(tabId);
   for (const {socket, binding} of connections.values()) if (binding.tab_id === tabId) socket.close();
 });
-chrome.tabs.onUpdated.addListener((_id, change) => {
-  if (change.url || change.status) void updateBadge();
+chrome.tabs.onUpdated.addListener((id, change, tab) => {
+  const url = String(change.url || tab?.url || '');
+  if (url && !url.startsWith('https://flow.google.com/')) return;
+  if (change.url || change.status === 'loading') clearTabSession(id);
+  if (change.url || change.status === 'complete') queueBadgeUpdate();
   if (change.status === 'complete') void restoreBindings();
 });
 chrome.alarms.create('flowBridgeReconnect', {periodInMinutes: 0.5});

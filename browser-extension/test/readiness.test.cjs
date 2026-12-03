@@ -38,7 +38,7 @@ function fixture() {
   const context = { chrome, importScripts() {}, WebSocket: MockSocket, URL, Map, Set, Date, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console }
   vm.createContext(context)
   context.importScripts = (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), context))
-  vm.runInContext(code.replace(/\bvoid restoreBindings\(\);\s*$/, '') + '\nglobalThis.api = { connections, bindingStatus, updateBadge, connectBinding, dispatchBoundRequest, rememberTab, tabInfo };', context)
+  vm.runInContext(code.replace(/\bvoid restoreBindings\(\);\s*$/, '') + '\nglobalThis.api = { connections, bindingStatus, updateBadge, connectBinding, dispatchBoundRequest, rememberTab, tabInfo, clearTabSession };', context)
   // The startup restore sees an empty store; subsequent status reads use the saved pairing.
   chrome.storage.local.get = async () => ({ flowBridgeAccounts: structuredClone(entries) })
   chrome.storage.local.set = async ({flowBridgeAccounts}) => {
@@ -147,15 +147,28 @@ test('parallel account checks persist both new tab ids without losing either upd
   assert.equal(f.saved['8775:2'].tab_id, 20)
 })
 
-test('a project list with full RPC session data counts as a loaded studio', async () => {
+test('a project list with full RPC session data counts as a loaded studio without mutating window', async () => {
   const f = fixture()
   f.context.window = { WIZ_global_data: { oPEP7c: f.binding.email, cfb2h: 'build', FdrFJe: 'session', SNlM0e: 'xsrf' } }
   f.context.location = { origin: 'https://flow.google.com', pathname: '/u/6/projects', href: 'https://flow.google.com/u/6/projects' }
-  f.context.document = { documentElement: { innerHTML: '' }, querySelectorAll: () => [] }
+  f.context.document = { scripts: [], querySelectorAll: () => [] }
   f.context.chrome.scripting.executeScript = async options => [{ result: await options.func(...(options.args || [])) }]
   assert.equal((await f.api.tabInfo(1)).studio, true)
+  assert.equal('__flowConnectorPageSession' in f.context.window, false)
   delete f.context.window.WIZ_global_data.SNlM0e
   assert.equal((await f.api.tabInfo(1)).studio, true, 'the same account retains its in-page context when bootstrap globals are discarded')
-  f.context.window.__flowConnectorPageSession.clear()
+  f.api.clearTabSession(1)
   assert.equal((await f.api.tabInfo(1)).studio, false)
+})
+
+test('multi-account bindingStatus deduplicates per-tab probes cleanly', async () => {
+  const f = fixture()
+  const second = { ...f.binding, account_id: 2, email: 'second@example.test', tab_id: 2 }
+  f.saved['8775:2'] = structuredClone(second)
+  f.api.connections.set('8775:2', { binding: second, socket: { readyState: 1, close() {} }, authenticated: true, ready: Promise.resolve() })
+  let probes = 0
+  f.context.chrome.tabs.query = async () => [{ id: 1 }, { id: 2 }]
+  f.context.chrome.scripting.executeScript = async () => { probes++; return [{ result: { email: 'other@example.test', studio: false } }] }
+  await f.api.bindingStatus()
+  assert.equal(probes, 2, 'each live Flow tab is probed at most once per status cycle')
 })
