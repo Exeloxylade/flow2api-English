@@ -68,7 +68,7 @@ class ManagedBrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(backups), 1)
         self.assertEqual((backups[0] / 'background.js').read_text(), '// previous connector')
         self.assertEqual((connector / 'background.js').read_bytes(), (self.browser.connector / 'background.js').read_bytes())
-        self.assertEqual(json.loads((connector / 'manifest.json').read_text())['version'], '1.4.0')
+        self.assertEqual(json.loads((connector / 'manifest.json').read_text())['version'], '1.4.1')
 
     async def test_managed_pairing_remembers_the_account_profile_without_storing_credentials(self):
         service = ExtensionLogin(self.root / 'pairing')
@@ -112,7 +112,7 @@ class ManagedBrowserTests(unittest.IsolatedAsyncioTestCase):
             context, worker = await launch(self.root / 'profiles/flow1')
             try:
                 extension_id = worker.url.split('/')[2]
-                self.assertEqual(await worker.evaluate('chrome.runtime.getManifest().version'), '1.4.0')
+                self.assertEqual(await worker.evaluate('chrome.runtime.getManifest().version'), '1.4.1')
                 self.assertTrue(await worker.evaluate("fetch(chrome.runtime.getURL('background-monitor.html')).then(r => r.ok)"))
                 await worker.evaluate("chrome.storage.local.set({flowBridgeAccounts:{'8000:7':{account_id:7,port:8000,email:'fixture@example.test',tab_id:999,secret:'a'.repeat(64)}}})")
             finally:

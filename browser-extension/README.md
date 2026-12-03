@@ -1,6 +1,6 @@
 ﻿# Flow Account Connector
 
-## 1.4.0: zero page mutation & native RPC alignment
+## 1.4.1: zero page mutation & native RPC alignment
 
 This version removes `page-captcha.js`, leaves zero global properties on the Flow page's `MAIN` world `window` (`__flowConnectorPageSession` removed), avoids full `documentElement.innerHTML` scraping, deduplicates per-tab status checks without polling non-Flow tabs or hammering idle connections, and aligns `batchexecute` RPCs with each tab's `/u/N/` `Im6cmf` endpoint, active project `source-path`, page locale `hl`, and Closure `_reqid` progression. It uses only the public CAPTCHA API already loaded by Flow and reports unavailable or rejected APIs honestly. Historical notes below describe earlier releases, not current behavior.
 
