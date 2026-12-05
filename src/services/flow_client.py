@@ -1973,8 +1973,11 @@ class _FlowClientBase(FlowFrontendMixin):
             }
 
             try:
-                if frontend_cookie_storage:
-                    frontend_payload = await self._call_flow_frontend_rpc(
+                paired_fn = getattr(self, "_paired_browser_account", None)
+                is_paired = await paired_fn(token_id) if callable(paired_fn) else False
+                if (frontend_cookie_storage or is_paired) and config.flow_image_use_frontend_rpc:
+                    rpc_fn = getattr(self, "call_frontend_rpc", self._call_flow_frontend_rpc)
+                    frontend_payload = await rpc_fn(
                         rpc_id="ogiZ0b",
                         argument=self._build_frontend_image_generation_argument(
                             project_id=project_id,
@@ -1985,10 +1988,9 @@ class _FlowClientBase(FlowFrontendMixin):
                             session_id=str(uuid.uuid4()).upper(),
                             image_inputs=image_inputs,
                         ),
-                        cookie_header="",
-                        timeout=max(config.flow_image_request_timeout, 90),
+                        token_id=token_id,
                         project_id=project_id,
-                        cookie_storage=frontend_cookie_storage,
+                        timeout=max(config.flow_image_request_timeout, 90),
                     )
                     result = self._normalize_frontend_image_generation_response(
                         frontend_payload
@@ -2600,8 +2602,11 @@ class _FlowClientBase(FlowFrontendMixin):
             }
 
             try:
-                if frontend_cookie_storage:
-                    frontend_payload = await self._call_flow_frontend_rpc(
+                paired_fn = getattr(self, "_paired_browser_account", None)
+                is_paired = await paired_fn(token_id) if callable(paired_fn) else False
+                if frontend_cookie_storage or is_paired:
+                    rpc_fn = getattr(self, "call_frontend_rpc", self._call_flow_frontend_rpc)
+                    frontend_payload = await rpc_fn(
                         rpc_id="YhhmEf",
                         argument=self._build_frontend_video_generation_argument(
                             project_id=project_id,
@@ -2610,10 +2615,9 @@ class _FlowClientBase(FlowFrontendMixin):
                             recaptcha_token=recaptcha_token,
                             session_id=str(uuid.uuid4()).upper(),
                         ),
-                        cookie_header="",
-                        timeout=max(self._get_video_submit_timeout(), 90),
+                        token_id=token_id,
                         project_id=project_id,
-                        cookie_storage=frontend_cookie_storage,
+                        timeout=max(self._get_video_submit_timeout(), 90),
                     )
                     return self._normalize_frontend_video_submission(
                         frontend_payload,

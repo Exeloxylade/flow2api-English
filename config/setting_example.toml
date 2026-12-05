@@ -17,6 +17,7 @@ image_slot_wait_timeout = 480
 image_launch_soft_limit = 20
 image_launch_wait_timeout = 480
 image_launch_stagger_ms = 3000
+image_use_frontend_rpc = true
 video_slot_wait_timeout = 480
 video_launch_soft_limit = 20
 video_launch_wait_timeout = 480

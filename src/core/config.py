@@ -131,6 +131,16 @@ class Config:
             return self.flow_timeout
 
     @property
+    def flow_image_use_frontend_rpc(self) -> bool:
+        """图片生成是否优先使用 Flow 前端 RPC 浏览器链路。
+
+        为 False 时，跳过浏览器前端 RPC（rpc=ogiZ0b），直接使用传统 API
+        路径生成图片。可用于避免 Google 对浏览器自动化的“异常活动”
+        检测（PUBLIC_ERROR_UNUSUAL_ACTIVITY）。
+        """
+        return bool(self._config.get("flow", {}).get("image_use_frontend_rpc", True))
+
+    @property
     def flow_image_timeout_retry_count(self) -> int:
         """图片生成遇到网络超时时的快速重试次数。"""
         retry_count = self._config.get("flow", {}).get("image_timeout_retry_count", 1)
