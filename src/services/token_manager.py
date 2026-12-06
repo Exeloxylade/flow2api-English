@@ -1285,17 +1285,22 @@ class TokenManager:
 
     # ========== 余额刷新 ==========
 
-    async def refresh_credits(self, token_id: int) -> int:
+    async def refresh_credits(self, token_id: int, *, raise_on_error: bool = False) -> int:
         """刷新Token余额
+
+        Args:
+            raise_on_error: 刷新失败时抛出异常，避免将失败误认为真实零余额。
 
         Returns:
             credits
         """
         token = await self.db.get_token(token_id)
         if not token:
-            raise ValueError(f"Token {token_id} was not found")
+            if raise_on_error:
+                raise ValueError(f"Token {token_id} was not found")
+            return 0
 
-        if token.browser_bridge_hash:
+        if getattr(token, "browser_bridge_hash", None):
             # The live account-bound credit RPC is itself the verification. The
             # legacy AT path queried credits repeatedly before this same lookup.
             try:
@@ -1319,14 +1324,16 @@ class TokenManager:
         # 确保AT有效
         token = await self.ensure_valid_token(token)
         if not token:
-            snapshot = await self.db.get_token(token_id)
-            reason = (
-                (snapshot.last_st_refresh_result if snapshot else None)
-                or "token validation failed"
-            )
-            raise RuntimeError(
-                f"Cannot refresh credits: account token is unavailable ({reason})"
-            )
+            if raise_on_error:
+                snapshot = await self.db.get_token(token_id)
+                reason = (
+                    (snapshot.last_st_refresh_result if snapshot else None)
+                    or "token validation failed"
+                )
+                raise RuntimeError(
+                    f"Cannot refresh credits: account token is unavailable ({reason})"
+                )
+            return 0
 
         try:
             result = await self._get_credits_for_token(token, token.at)
@@ -1346,6 +1353,6 @@ class TokenManager:
             debug_logger.log_error(
                 f"Failed to refresh credits for token {token_id}: {str(e)}"
             )
-            raise RuntimeError(
-                f"Failed to refresh credits for token {token_id}: {e}"
-            ) from e
+            if raise_on_error:
+                raise
+            return 0

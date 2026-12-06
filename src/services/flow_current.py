@@ -15,6 +15,22 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 from ..core.logger import debug_logger
 from .browser_cookie_utils import validate_flow_cookie_storage
 
+# Maximum same-account retries when video submission is rejected with PUBLIC_ERROR_UNUSUAL_ACTIVITY;
+# afterwards hand back to the upper layer to fail over to another account.
+UNUSUAL_ACTIVITY_SAME_TOKEN_RETRIES = 1
+
+
+def _safe_updated_flow_cookies(owner, original) -> str:
+    """Read latest cookie snapshot, falling back safely if unavailable."""
+    getter = getattr(owner, "get_updated_flow_cookies", None)
+    if getter is None:
+        return str(original or "").strip()
+    try:
+        return getter(original)
+    except Exception:
+        return str(original or "").strip()
+
+
 class CurrentFlowClientMixin:
     FRONTEND_ACCESS_TOKEN = "flow-frontend-cookie"
     CURRENT_IMAGE_MODELS = frozenset({"BELUGA", "HARBOR_SEAL", "GEM_PIX_2"})
@@ -383,6 +399,22 @@ class CurrentFlowClientMixin:
         progress_callback: Optional[Callable[[str, int], Awaitable[None]]] = None,
         google_cookies: Optional[str] = None,
     ) -> tuple[dict, str, Dict[str, Any]]:
+        runtime_config = self._get_runtime_config()
+        if not getattr(runtime_config, "flow_image_use_frontend_rpc", True):
+            legacy_generate = getattr(super(), "generate_image", None)
+            if callable(legacy_generate):
+                return await legacy_generate(
+                    at=at,
+                    project_id=project_id,
+                    prompt=prompt,
+                    model_name=model_name,
+                    aspect_ratio=aspect_ratio,
+                    image_inputs=image_inputs,
+                    token_id=token_id,
+                    token_image_concurrency=token_image_concurrency,
+                    progress_callback=progress_callback,
+                    google_cookies=google_cookies,
+                )
         # Older internal callers may still use the retired Nano Banana 2 key.
         # Update it before submission; never retry an unavailable current model
         # with a retired upstream field.
@@ -392,9 +424,10 @@ class CurrentFlowClientMixin:
             raise ValueError(f"Unsupported Flow image model: {model_name}")
         await self._frontend_cookie(google_cookies, token_id)
         paired_browser = bool(await self._paired_browser_account(token_id))
-        max_retries = max(1, int(self._get_runtime_config().flow_max_retries or 1))
+        max_retries = max(1, int(runtime_config.flow_max_retries or 1))
         trace: Dict[str, Any] = {"max_retries": max_retries, "generation_attempts": []}
         last_error: Optional[Exception] = None
+        unusual_activity_hits = 0
         cookie_storage = await self._resolve_flow_frontend_cookie_storage(
             google_cookies=google_cookies,
             token_id=token_id,
@@ -470,9 +503,10 @@ class CurrentFlowClientMixin:
             except Exception as error:
                 last_error = error
                 error_text = str(error)
+                error_lower = error_text.lower()
                 if (
-                    "PUBLIC_ERROR_UNUSUAL_ACTIVITY" in error_text
-                    or "TOO_MUCH_TRAFFIC" in error_text
+                    "public_error_unusual_activity" in error_lower
+                    or "too_much_traffic" in error_lower
                 ):
                     notifier = getattr(self, "note_unusual_activity", None)
                     if callable(notifier):
@@ -491,6 +525,27 @@ class CurrentFlowClientMixin:
                     or bool(getattr(error, "submission_uncertain", False))
                 ):
                     raise
+                if "public_error_unusual_activity" in error_lower:
+                    unusual_activity_hits += 1
+                if (
+                    retry_attempt >= max_retries - 1
+                    or unusual_activity_hits > UNUSUAL_ACTIVITY_SAME_TOKEN_RETRIES
+                ):
+                    notify_captcha_error = getattr(
+                        self, "_notify_browser_captcha_error", None
+                    )
+                    if callable(notify_captcha_error):
+                        get_reason = getattr(self, "_get_retry_reason", None)
+                        reason = (
+                            get_reason(error_text) if callable(get_reason) else None
+                        )
+                        await notify_captcha_error(
+                            browser_id=getattr(error, "browser_ref", None) or browser_id,
+                            project_id=project_id,
+                            error_reason=reason or error_text[:120],
+                            error_message=error_text,
+                        )
+                    raise
                 retry_handler = getattr(
                     self, "_handle_retryable_generation_error", None
                 )
@@ -505,8 +560,6 @@ class CurrentFlowClientMixin:
                     )
                     if not should_retry:
                         raise
-                if retry_attempt >= max_retries - 1:
-                    raise
             finally:
                 if launch_gate_acquired:
                     release_gate = getattr(self, "_release_image_launch_gate", None)
@@ -587,6 +640,7 @@ class CurrentFlowClientMixin:
         standard_model_key = request_model_key.replace("_relaxed", "")
         fallback_used = False
         attempt_budget = max(max_retries, 2 if standard_model_key != request_model_key else 1)
+        unusual_activity_hits = 0
         last_error: Optional[Exception] = None
         for retry_attempt in range(attempt_budget):
             browser_id = None
@@ -648,14 +702,20 @@ class CurrentFlowClientMixin:
             except Exception as error:
                 last_error = error
                 error_text = str(error)
+                error_lower = error_text.lower()
                 if (
-                    "PUBLIC_ERROR_UNUSUAL_ACTIVITY" in error_text
-                    or "TOO_MUCH_TRAFFIC" in error_text
+                    "public_error_unusual_activity" in error_lower
+                    or "too_much_traffic" in error_lower
                 ):
                     notifier = getattr(self, "note_unusual_activity", None)
                     if callable(notifier):
                         notifier()
-                if "MODEL_ACCESS_DENIED" in error_text or "PUBLIC_ERROR_UNUSUAL_ACTIVITY" in error_text:
+                if "model_access_denied" in error_lower:
+                    raise
+                if (
+                    bool(getattr(error, "outcome_unknown", False))
+                    or bool(getattr(error, "submission_uncertain", False))
+                ):
                     raise
                 missing_model = bool(
                     re.search(r"code\s*=\s*\[5\]", error_text)
@@ -666,7 +726,46 @@ class CurrentFlowClientMixin:
                     fallback_used = True
                     debug_logger.log_warning("Flow rejected the relaxed video alias; trying its standard key once")
                     continue
-                if paired_browser or fallback_used or retry_attempt >= max_retries - 1:
+                if paired_browser or fallback_used:
+                    raise
+                retry_handler = getattr(
+                    self, "_handle_retryable_generation_error", None
+                )
+                if retry_handler is None:
+                    if retry_attempt >= max_retries - 1:
+                        raise
+                    continue
+                if "public_error_unusual_activity" in error_lower:
+                    unusual_activity_hits += 1
+                if (
+                    retry_attempt >= max_retries - 1
+                    or unusual_activity_hits > UNUSUAL_ACTIVITY_SAME_TOKEN_RETRIES
+                ):
+                    # No further same-account retries; still notify captcha service to self-heal
+                    notify_captcha_error = getattr(
+                        self, "_notify_browser_captcha_error", None
+                    )
+                    if callable(notify_captcha_error):
+                        get_reason = getattr(self, "_get_retry_reason", None)
+                        reason = (
+                            get_reason(error_text) if callable(get_reason) else None
+                        )
+                        await notify_captcha_error(
+                            browser_id=getattr(error, "browser_ref", None) or browser_id,
+                            project_id=project_id,
+                            error_reason=reason or error_text[:120],
+                            error_message=error_text,
+                        )
+                    raise
+                should_retry = await retry_handler(
+                    error,
+                    retry_attempt,
+                    max_retries,
+                    browser_id,
+                    project_id,
+                    "[VIDEO] ",
+                )
+                if not should_retry:
                     raise
             finally:
                 if launch_gate_acquired:
