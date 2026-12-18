@@ -1,5 +1,7 @@
 # Flow2API English
 
+**Deploy on Ubuntu 24.04** with the [KVM4 VPS installation guide](docs/kvm4-vps.md). It covers private SSH access, browser pairing and automatic startup for this fork.
+
 English interface and setup documentation for [TheSmallHanCat/flow2api](https://github.com/TheSmallHanCat/flow2api), maintained in [Exeloxylade/flow2api-English](https://github.com/Exeloxylade/flow2api-English).
 
 Flow2API exposes an OpenAI-compatible API for Google Flow image and video generation using your own Google account. This community project is not an official Google API. Available models, account access, quotas, and browser requirements depend on Google Flow.
