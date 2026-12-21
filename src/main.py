@@ -16,6 +16,8 @@ from pathlib import Path
 
 from .core.config import config
 from .core.database import Database
+from .core.request_id import RequestIdMiddleware
+from .core.flow_gate import FlowPauseMiddleware
 from .core.monitoring import CONTENT_TYPE_LATEST, render_main_metrics
 from .services.flow_client import FlowClient
 from .services.proxy_manager import ProxyManager
@@ -275,6 +277,7 @@ generation_handler = GenerationHandler(
 # Set dependencies
 routes.set_generation_handler(generation_handler)
 admin.set_dependencies(token_manager, proxy_manager, db, concurrency_manager)
+admin._load_balancer = load_balancer
 
 # Create FastAPI app
 app = FastAPI(
@@ -284,6 +287,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Flow risk circuit breaker: refuse /v1 generation with 503 + resume time while paused
+app.add_middleware(FlowPauseMiddleware)
+
 # CORS middleware
 app.add_middleware(
     CORSMiddleware,
@@ -291,7 +297,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Reva-Request-Id"],
 )
+
+# Request correlation id: echoed on every response as X-Reva-Request-Id
+app.add_middleware(RequestIdMiddleware)
 
 # Include routers
 app.include_router(routes.router)
