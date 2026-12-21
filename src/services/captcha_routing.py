@@ -3,7 +3,7 @@
 CAPTCHA_METHODS = frozenset({
     "auto", "paired_browser", "personal", "browser", "extension",
     "remote_browser", "yescaptcha", "captcharun", "twocaptcha",
-    "capmonster", "ezcaptcha", "capsolver",
+    "capmonster", "ezcaptcha", "capsolver", "flow2api_team",
 })
 
 

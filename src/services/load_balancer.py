@@ -2,7 +2,10 @@
 
 import asyncio
 import random
+import sqlite3
 import time
+from contextlib import closing
+from pathlib import Path
 from typing import Optional, Dict, Iterable
 from ..core.models import Token
 from ..core.config import config
@@ -18,11 +21,14 @@ from ..core.logger import debug_logger
 # 配额耗尽 (PUBLIC_ERROR_USER_QUOTA_REACHED) 后降低该 token 优先级的最长时长；
 # 期间余额回升（充值/额度刷新）会提前解除
 QUOTA_COOLDOWN_SECONDS = 6 * 3600
-# 风控拒绝 (PUBLIC_ERROR_UNUSUAL_ACTIVITY) 后降低该 token 优先级的时长：
-# 连续被拒按倍数递增 (5m -> 15m -> 45m -> 60m)，成功一次即重置
-RISK_COOLDOWN_SECONDS = 300
-RISK_COOLDOWN_MULTIPLIER = 3
-RISK_COOLDOWN_MAX_SECONDS = 3600
+# A provider traffic rejection parks the account for 24 hours once it is
+# persistent. PUBLIC_ERROR_UNUSUAL_ACTIVITY is flaky (a single attempt is
+# rejected even with a correct payload/captcha), so early hits only get a
+# short cool-down instead of burning the whole pool for a day.
+RISK_COOLDOWN_SECONDS = 24 * 3600
+RISK_SHORT_HOLD_SECONDS = 30 * 60
+RISK_PARK_AFTER_REQUESTS = 3
+RISK_STREAK_WINDOW_SECONDS = 24 * 3600
 
 
 class LoadBalancer:
@@ -46,8 +52,25 @@ class LoadBalancer:
         self._quota_cooldown: Dict[tuple[int, str], float] = {}
         # 配额耗尽时记录的余额；余额高于该值说明已充值，解除冷却
         self._quota_credits: Dict[tuple[int, str], int] = {}
-        # 连续风控次数，用于递增风控冷却
-        self._risk_streak: Dict[tuple[int, str], int] = {}
+        db_path = getattr(getattr(token_manager, "db", None), "db_path", None)
+        self._hold_db = (
+            Path(db_path).with_name(Path(db_path).name + ".generation-holds.sqlite3")
+            if isinstance(db_path, (str, Path)) and str(db_path) != ":memory:" else None
+        )
+        self._hold_until: Dict[int, float] = {}
+        if self._hold_db is not None and self._hold_db.exists():
+            try:
+                with closing(sqlite3.connect(self._hold_db, timeout=2)) as db:
+                    self._hold_until.update(db.execute(
+                        "SELECT token_id, until_epoch FROM generation_holds WHERE until_epoch > ?",
+                        (time.time(),),
+                    ))
+            except sqlite3.Error:
+                debug_logger.log_error("[LOAD_BALANCER] Could not load persisted holds")
+        if self._hold_until:
+            debug_logger.log_warning(
+                f"[LOAD_BALANCER] Loaded {len(self._hold_until)} active account hold(s)"
+            )
 
     @staticmethod
     def _scope(for_image_generation: bool, for_video_generation: bool) -> Optional[str]:
@@ -79,29 +102,106 @@ class LoadBalancer:
             f"冷却 {int(seconds)}s 内优先使用其他账号"
         )
 
+    def _bump_traffic_rejection(self, token_id: int, now: float) -> int:
+        """Count provider traffic rejections across separate generation requests."""
+        if self._hold_db is None:
+            return 1
+        try:
+            with closing(sqlite3.connect(self._hold_db, timeout=2)) as db, db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS traffic_rejections "
+                    "(token_id INTEGER PRIMARY KEY, count INTEGER NOT NULL, "
+                    "last_epoch REAL NOT NULL)"
+                )
+                row = db.execute(
+                    "SELECT count, last_epoch FROM traffic_rejections WHERE token_id=?",
+                    (token_id,),
+                ).fetchone()
+                count = (
+                    row[0]
+                    if row and (now - row[1]) < RISK_STREAK_WINDOW_SECONDS
+                    else 0
+                ) + 1
+                db.execute(
+                    "INSERT INTO traffic_rejections VALUES (?, ?, ?) "
+                    "ON CONFLICT(token_id) DO UPDATE SET count=excluded.count, "
+                    "last_epoch=excluded.last_epoch",
+                    (token_id, count, now),
+                )
+                return count
+        except sqlite3.Error:
+            return 1
+
+    def clear_risk_streak(self, token_id: int) -> None:
+        """A successful generation resets the rejection streak (active holds stay)."""
+        if self._hold_db is None:
+            return
+        try:
+            with closing(sqlite3.connect(self._hold_db, timeout=2)) as db, db:
+                db.execute("DELETE FROM traffic_rejections WHERE token_id=?", (token_id,))
+        except sqlite3.Error:
+            pass
+
+    def clear_generation_hold(self, token_id: int, *, clear_streak: bool = True) -> bool:
+        """Operator action: lift the in-memory + persisted traffic hold for one token."""
+        had = self._hold_until.pop(token_id, None) is not None
+        if self._hold_db is not None:
+            try:
+                with closing(sqlite3.connect(self._hold_db, timeout=2)) as db, db:
+                    cur = db.execute(
+                        "DELETE FROM generation_holds WHERE token_id=?", (token_id,)
+                    )
+                    had = had or cur.rowcount > 0
+                    if clear_streak:
+                        db.execute(
+                            "DELETE FROM traffic_rejections WHERE token_id=?", (token_id,)
+                        )
+            except sqlite3.Error:
+                pass
+        return had
+
     def mark_risk_cooldown(
         self, token_id: int, scope: str, seconds: Optional[float] = None
     ) -> float:
-        """风控拒绝后让该 token 排在候选末尾，连续被拒时冷却递增；不会缩短已有的配额冷却。"""
-        key = (token_id, scope)
-        streak = self._risk_streak.get(key, 0) + 1
-        self._risk_streak[key] = streak
+        """Exclude both image and video. Success or a credit refresh cannot clear it."""
+        now = time.time()
         if seconds is None:
-            seconds = min(
-                RISK_COOLDOWN_MAX_SECONDS,
-                RISK_COOLDOWN_SECONDS * RISK_COOLDOWN_MULTIPLIER ** (streak - 1),
+            streak = self._bump_traffic_rejection(token_id, now)
+            seconds = (
+                RISK_COOLDOWN_SECONDS
+                if streak >= RISK_PARK_AFTER_REQUESTS
+                else RISK_SHORT_HOLD_SECONDS
             )
-        expires_at = time.monotonic() + seconds
-        if self._quota_cooldown.get(key, 0) < expires_at:
-            self._quota_cooldown[key] = expires_at
+        else:
+            streak = 0
+        until = max(self._hold_until.get(token_id, 0), now + seconds)
+        self._hold_until[token_id] = until
+        if self._hold_db is not None:
+            try:
+                with closing(sqlite3.connect(self._hold_db, timeout=2)) as db, db:
+                    db.execute("CREATE TABLE IF NOT EXISTS generation_holds "
+                               "(token_id INTEGER PRIMARY KEY, until_epoch REAL NOT NULL)")
+                    db.execute("DELETE FROM generation_holds WHERE until_epoch <= ?", (now,))
+                    db.execute("INSERT INTO generation_holds VALUES (?, ?) "
+                               "ON CONFLICT(token_id) DO UPDATE SET until_epoch = "
+                               "MAX(until_epoch, excluded.until_epoch)", (token_id, until))
+            except sqlite3.Error:
+                debug_logger.log_error("[LOAD_BALANCER] Could not persist traffic hold; active in memory")
         debug_logger.log_warning(
-            f"[LOAD_BALANCER] Token {token_id} {scope} 连续第 {streak} 次触发风控，"
-            f"冷却 {int(seconds)}s 内优先使用其他账号"
+            f"[LOAD_BALANCER] Token {token_id} traffic hold ({scope}, "
+            f"streak={streak}); until_epoch={until:.3f}"
         )
         return seconds
 
+    def generation_hold_until(self, token_id: int) -> float:
+        until = self._hold_until.get(token_id, 0)
+        if until <= time.time():
+            self._hold_until.pop(token_id, None)
+            return 0
+        return until
+
     def clear_quota_cooldown(self, token_id: int, scope: Optional[str] = None):
-        for state in (self._quota_cooldown, self._quota_credits, self._risk_streak):
+        for state in (self._quota_cooldown, self._quota_credits):
             for key in list(state):
                 if key[0] == token_id and (scope is None or key[1] == scope):
                     state.pop(key, None)
@@ -243,6 +343,9 @@ class LoadBalancer:
 
     async def _check_extension_route(self, token: Token) -> tuple[bool, str]:
         """Ensure extension captcha requests are routed to the selected account."""
+        until = self.generation_hold_until(token.id)
+        if until:
+            return False, f"Flow account paused until {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(until))} after an explicit provider rejection."
         if getattr(token, "browser_bridge_hash", None):
             from .browser_bridge import browser_bridge
             if browser_bridge.is_online(token.id):
@@ -459,7 +562,11 @@ class LoadBalancer:
             token = item["token"]
             token_id = token.id
 
+            if scope and self.generation_hold_until(token_id):
+                continue
             token = await self.token_manager.ensure_valid_token(token)
+            if scope and self.generation_hold_until(token_id):
+                continue
             if not token:
                 debug_logger.log_info(
                     f"[LOAD_BALANCER] 跳过 Token {token_id}: AT无效或已过期"

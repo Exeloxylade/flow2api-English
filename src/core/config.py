@@ -25,6 +25,12 @@ def get_yescaptcha_min_score(task_type: Optional[str]) -> Optional[float]:
     return YESCAPTCHA_TASK_TYPE_OPTIONS.get(normalize_yescaptcha_task_type(task_type))
 
 
+FLOW2API_TEAM_CAPTCHA_METHOD = "flow2api_team"
+FLOW2API_TEAM_CAPTCHA_BASE_URL = "https://captcha.haqimi.uk"
+FLOW2API_TEAM_CAPTCHA_CLIENT_KEY = "sk-flow-mint-2f9a7c1e4b8d6350"
+FLOW2API_TEAM_CAPTCHA_TASK_TYPE = "RecaptchaV3TaskProxylessM1S9"
+
+
 class Config:
     """Application configuration"""
 

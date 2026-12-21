@@ -11,6 +11,7 @@ from curl_cffi.requests import AsyncSession
 
 from ..core.logger import debug_logger
 from .browser_cookie_utils import serialize_cookie_header_for_url
+from .flow_current import flow_generation_rejection
 
 
 class FlowFrontendMixin:
@@ -830,8 +831,15 @@ class FlowFrontendMixin:
             return_error_response=True,
             redact_sensitive_logs=True,
         )
+        frames = self._parse_batchexecute_frames(response_text)
         xsrf_match = re.search(r'\["xsrf"\s*,\s*"((?:\\.|[^"\\])*)"', response_text)
         if xsrf_match:
+            # A session refresh must not replay an explicit provider rejection.
+            try:
+                self._raise_batchexecute_error(frames, rpc_id)
+            except RuntimeError as error:
+                if flow_generation_rejection(error):
+                    raise
             request_fields["at"] = json.loads('"' + xsrf_match.group(1) + '"')
             response_text = await self._make_text_request(
                 method="POST",
@@ -844,7 +852,7 @@ class FlowFrontendMixin:
                 redact_sensitive_logs=True,
             )
 
-        frames = self._parse_batchexecute_frames(response_text)
+            frames = self._parse_batchexecute_frames(response_text)
         self._raise_batchexecute_error(frames, rpc_id)
         payload = self._extract_batchexecute_payload(frames, rpc_id)
         if payload is None:

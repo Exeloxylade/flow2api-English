@@ -122,6 +122,7 @@ class RequestLog(BaseModel):
     duration: float
     status_text: Optional[str] = None
     progress: int = 0
+    request_id: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 

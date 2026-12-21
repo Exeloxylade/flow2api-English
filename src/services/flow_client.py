@@ -16,8 +16,15 @@ import urllib.error
 import urllib.request
 from curl_cffi.requests import AsyncSession
 from ..core.logger import debug_logger
-from ..core.config import config, get_yescaptcha_min_score
-from .flow_current import CurrentFlowClientMixin
+from ..core.config import (
+    config,
+    get_yescaptcha_min_score,
+    FLOW2API_TEAM_CAPTCHA_METHOD,
+    FLOW2API_TEAM_CAPTCHA_BASE_URL,
+    FLOW2API_TEAM_CAPTCHA_CLIENT_KEY,
+    FLOW2API_TEAM_CAPTCHA_TASK_TYPE,
+)
+from .flow_current import CurrentFlowClientMixin, flow_generation_rejection
 from .flow_frontend import FlowFrontendMixin
 
 try:
@@ -634,7 +641,11 @@ class _FlowClientBase(FlowFrontendMixin):
                 )
                 debug_logger.log_error(f"[API FAILED] Exception: {error_msg}")
 
-            if allow_urllib_fallback and self._should_fallback_to_urllib(error_msg):
+            if (
+                allow_urllib_fallback
+                and not flow_generation_rejection(error_msg)
+                and self._should_fallback_to_urllib(error_msg)
+            ):
                 debug_logger.log_warning(
                     f"[HTTP FALLBACK] curl_cffi 请求失败，回退 urllib: {method.upper()} {url}"
                 )
@@ -1371,7 +1382,12 @@ class _FlowClientBase(FlowFrontendMixin):
                     attempt_trace.setdefault("http_attempts", []).append(
                         http_attempt_info
                     )
-                if getattr(e, "submission_uncertain", False) or not self._is_timeout_error(e) or attempt_index >= total_attempts - 1:
+                if (
+                    flow_generation_rejection(e)
+                    or getattr(e, "submission_uncertain", False)
+                    or not self._is_timeout_error(e)
+                    or attempt_index >= total_attempts - 1
+                ):
                     raise
 
                 if has_media_proxy and total_attempts > 1:
@@ -2019,6 +2035,8 @@ class _FlowClientBase(FlowFrontendMixin):
                     (time.time() - attempt_started_at) * 1000
                 )
                 perf_trace["generation_attempts"].append(attempt_trace)
+                if flow_generation_rejection(e):
+                    raise
                 if frontend_cookie_storage:
                     debug_logger.log_warning(
                         "[IMAGE] Flow frontend RPC failed; falling back to the legacy "
@@ -4578,6 +4596,8 @@ class _FlowClientBase(FlowFrontendMixin):
     ) -> bool:
         """统一处理生成链路的重试判定与打码自愈通知。"""
         error_str = str(error)
+        if flow_generation_rejection(error_str):
+            return False
         retry_reason = self._get_retry_reason(error_str)
         retry_delay = self._get_retry_delay_seconds(error_str, retry_attempt)
 
@@ -4634,12 +4654,38 @@ class _FlowClientBase(FlowFrontendMixin):
             log_prefix=log_prefix,
         )
 
+    async def _build_team_captcha_cookie_map(
+        self, token_id: Optional[int]
+    ) -> Dict[str, str]:
+        """团队打码下发的 Cookie 键值对（按 flow.google.com 请求口径选取）。"""
+        try:
+            cookie_storage = await self._resolve_flow_frontend_cookie_storage(
+                token_id=token_id
+            )
+        except Exception as e:
+            debug_logger.log_warning(
+                f"[reCAPTCHA {FLOW2API_TEAM_CAPTCHA_METHOD}] 读取账号 Cookie 失败: {e}"
+            )
+            return {}
+        if not str(cookie_storage or "").strip():
+            return {}
+        from .browser_cookie_utils import cookie_pairs_for_url
+
+        cookie_map: Dict[str, str] = {}
+        for name, value in cookie_pairs_for_url(cookie_storage):
+            if name:
+                cookie_map[name] = value
+        return cookie_map
+
     def _resolve_third_party_captcha_method(self) -> Optional[str]:
         """返回第一个已配置密钥的第三方打码方式（yescaptcha 优先）。
 
         SPrCad 等 batchexecute RPC 只接受第三方打码 token；
         browser/personal harvest 出的 token 会被 UNUSUAL_ACTIVITY 拒绝。
         """
+        if config.captcha_method == FLOW2API_TEAM_CAPTCHA_METHOD:
+            # 内置团队打码始终可用（地址/密钥写死），优先作为第三方 token 来源。
+            return FLOW2API_TEAM_CAPTCHA_METHOD
         for method, attr in (
             ("yescaptcha", "yescaptcha_api_key"),
             ("capmonster", "capmonster_api_key"),
@@ -4682,7 +4728,7 @@ class _FlowClientBase(FlowFrontendMixin):
             # 账号无对应模型权限，重试不会改变结果
             return None
         if "public_error_user_quota_reached" in error_lower:
-            # 账号额度不足，同号重试只会白白消耗打码；交给上层换号
+            # Explicit user quota rejection is terminal.
             return None
         if "403" in error_lower:
             return "403错误"
@@ -4738,7 +4784,11 @@ class _FlowClientBase(FlowFrontendMixin):
         )
         website_key = "6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV"
 
-        if method == "yescaptcha":
+        if method == "flow2api_team":
+            page_action = normalized_action
+            task_type = FLOW2API_TEAM_CAPTCHA_TASK_TYPE
+            min_score = get_yescaptcha_min_score(task_type)
+        elif method == "yescaptcha":
             page_action = normalized_action
             task_type = config.yescaptcha_task_type
             min_score = get_yescaptcha_min_score(task_type)
@@ -5477,6 +5527,7 @@ class _FlowClientBase(FlowFrontendMixin):
                 proxy_url=proxy_url,
                 user_agent=api_captcha_ua,
                 website_url=captcha_website_url,
+                token_id=token_id,
             )
             if api_result is None:
                 return None, None
@@ -5508,6 +5559,7 @@ class _FlowClientBase(FlowFrontendMixin):
         proxy_url: Optional[str] = None,
         user_agent: Optional[str] = None,
         website_url: Optional[str] = None,
+        token_id: Optional[int] = None,
     ) -> Optional[tuple[str, str]]:
         """通用API打码服务
 
@@ -5524,7 +5576,11 @@ class _FlowClientBase(FlowFrontendMixin):
             避免 reCAPTCHA V3 评估因 UA 不一致判定 UNUSUAL_ACTIVITY。
         """
         # 获取配置
-        if method == "yescaptcha":
+        if method == FLOW2API_TEAM_CAPTCHA_METHOD:
+            # 内置团队打码：地址与密钥写死，不接受配置覆盖。
+            client_key = FLOW2API_TEAM_CAPTCHA_CLIENT_KEY
+            base_url = FLOW2API_TEAM_CAPTCHA_BASE_URL
+        elif method == "yescaptcha":
             client_key = config.yescaptcha_api_key
             base_url = config.yescaptcha_base_url
         elif method == "capmonster":
@@ -5677,6 +5733,13 @@ class _FlowClientBase(FlowFrontendMixin):
                     create_data["task"]["userAgent"] = effective_user_agent
                 if min_score is not None:
                     create_data["task"]["minScore"] = min_score
+                if method == FLOW2API_TEAM_CAPTCHA_METHOD:
+                    # 团队打码可以把账号 Cookie 一起下发，打码侧用同一登录态取 token，分数更稳。
+                    team_cookie_map = await self._build_team_captcha_cookie_map(token_id)
+                    if team_cookie_map:
+                        create_data["task"]["cookie"] = team_cookie_map
+                    if resolved_proxy_url:
+                        create_data["task"]["proxy"] = resolved_proxy_url
 
                 task_id = None
                 last_create_error = None

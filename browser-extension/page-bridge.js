@@ -88,7 +88,7 @@ async function runFlowOperation(job) {
     const allowed = ['jHPbke', 'QI2zvc', 'nzlxg', 'as29s', 'cz8Z4b', 'maseQ', 'ogiZ0b', 'SPrCad', 'jwpduf', 'mrlkwd', 'GN0Bre', 'MZZa6b', 'nprQif', 'eb1hJf', 'fZytfe', 'p0UkFb', 'YhhmEf'];
     if (job.operation !== 'rpc' || !allowed.includes(job.rpc_id) || !Array.isArray(job.argument)) throw new Error('invalid_operation');
     const rawSourcePath = String(job.source_path || '');
-    const basePath = /^\/(?:u\/\d+\/)?(?:projects|project\/[a-f0-9-]{36})$/i.test(rawSourcePath);
+    const basePath = /^\/(?:u\/\d+\/)?(?:projects|project\/[a-f0-9-]{36}(?:\/chat)?)$/i.test(rawSourcePath);
     const mediaPath = job.rpc_id === 'as29s' && /^\/(?:u\/\d+\/)?project\/[a-f0-9-]{36}\/edit\/[a-f0-9-]{36}$/i.test(rawSourcePath);
     if (!basePath && !mediaPath) throw new Error('invalid_operation');
 

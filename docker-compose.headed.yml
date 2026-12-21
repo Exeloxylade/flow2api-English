@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   flow2api-headed:
     init: true
@@ -9,11 +7,19 @@ services:
     image: flow2api:headed
     container_name: flow2api-headed
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:6080:6080"
+      - "127.0.0.1:9222:9222"
+      - "127.0.0.1:5900:5900"
     volumes:
       - ./data:/app/data
       - ./tmp:/app/tmp
       - ./config/setting.toml:/app/config/setting.toml
+      - ./src:/app/src
+      - ./browser-extension:/app/browser-extension
+      - ./static:/app/static
+      - ./data/chrome-profile:/root/.config/google-chrome-for-testing
+      - ./docker/entrypoint.headed.sh:/usr/local/bin/entrypoint.headed.sh
     environment:
       - PYTHONUNBUFFERED=1
       - ALLOW_DOCKER_HEADED_CAPTCHA=true

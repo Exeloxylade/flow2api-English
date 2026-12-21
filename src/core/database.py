@@ -1078,6 +1078,10 @@ class Database:
                 await db.execute(
                     "ALTER TABLE request_logs ADD COLUMN updated_at TIMESTAMP"
                 )
+            if not await self._column_exists(db, "request_logs", "request_id"):
+                await db.execute(
+                    "ALTER TABLE request_logs ADD COLUMN request_id TEXT DEFAULT ''"
+                )
             await db.execute(
                 "UPDATE request_logs SET updated_at = created_at WHERE updated_at IS NULL"
             )
@@ -1850,8 +1854,8 @@ class Database:
         async with self._connect(write=True) as db:
             cursor = await db.execute(
                 """
-                INSERT INTO request_logs (token_id, operation, request_body, response_body, status_code, duration, status_text, progress)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO request_logs (token_id, operation, request_body, response_body, status_code, duration, status_text, progress, request_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
                 (
                 log.token_id,
@@ -1862,6 +1866,7 @@ class Database:
                 log.duration,
                 log.status_text or "",
                 log.progress,
+                log.request_id or "",
                 ),
             )
             await db.commit()
@@ -1881,6 +1886,7 @@ class Database:
             "duration",
             "status_text",
             "progress",
+            "request_id",
         }
         update_fields = {
             key: value for key, value in kwargs.items() if key in allowed_fields

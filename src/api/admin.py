@@ -1481,6 +1481,16 @@ async def disable_token(token_id: int, token: str = Depends(verify_admin_token))
     return {"success": True, "message": "Token Disabled"}
 
 
+@router.post("/api/tokens/{token_id}/clear-hold")
+async def clear_generation_hold(token_id: int, token: str = Depends(verify_admin_token)):
+    """Operator action: lift an explicit provider-rejection hold for one token."""
+    lb = globals().get("_load_balancer")
+    if lb is None:
+        raise HTTPException(status_code=500, detail="load balancer not wired")
+    had = lb.clear_generation_hold(token_id)
+    return {"success": True, "cleared": bool(had)}
+
+
 @router.post("/api/tokens/{token_id}/refresh-credits")
 async def refresh_credits(token_id: int, token: str = Depends(verify_admin_token)):
     """Refresh Token Credits 🆕"""

@@ -15,9 +15,17 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 from ..core.logger import debug_logger
 from .browser_cookie_utils import validate_flow_cookie_storage
 
-# Maximum same-account retries when video submission is rejected with PUBLIC_ERROR_UNUSUAL_ACTIVITY;
-# afterwards hand back to the upper layer to fail over to another account.
-UNUSUAL_ACTIVITY_SAME_TOKEN_RETRIES = 1
+
+def flow_generation_rejection(error: Exception | str) -> Optional[str]:
+    """Classify explicit Flow rejections, not generic HTTP or transport errors."""
+    text = str(error).lower()
+    if any(marker in text for marker in (
+        "public_error_unusual_activity", "too_much_traffic", "too much traffic",
+    )):
+        return "traffic"
+    if "public_error_user_quota_reached" in text:
+        return "quota"
+    return None
 
 
 def _safe_updated_flow_cookies(owner, original) -> str:
@@ -427,7 +435,6 @@ class CurrentFlowClientMixin:
         max_retries = max(1, int(runtime_config.flow_max_retries or 1))
         trace: Dict[str, Any] = {"max_retries": max_retries, "generation_attempts": []}
         last_error: Optional[Exception] = None
-        unusual_activity_hits = 0
         cookie_storage = await self._resolve_flow_frontend_cookie_storage(
             google_cookies=google_cookies,
             token_id=token_id,
@@ -494,7 +501,32 @@ class CurrentFlowClientMixin:
                     ),
                 )
                 submission_accepted = True
-                result = self._normalize_frontend_image_generation_response(payload)
+                try:
+                    result = self._normalize_frontend_image_generation_response(payload)
+                except RuntimeError:
+                    # ogiZ0b now returns lh3.googleusercontent.com/asb/ links that 403
+                    # outside the Flow tab; resolve each media id through as29s to get
+                    # the signed flow-content.google/image CDN URL instead.
+                    media = []
+                    for item in (payload[0] if isinstance(payload, list) and payload and isinstance(payload[0], list) else []):
+                        if not isinstance(item, list) or not item:
+                            continue
+                        media_id = str(item[0] or "").strip()
+                        if not self._is_uuid(media_id):
+                            continue
+                        info = await self.get_media(
+                            self.FRONTEND_ACCESS_TOKEN,
+                            media_id,
+                            google_cookies=google_cookies,
+                            token_id=token_id,
+                            project_id=project_id,
+                        )
+                        url = str(((info.get("image") or {}).get("generatedImage") or {}).get("fifeUrl") or "")
+                        if url:
+                            media.append({"name": media_id, "image": {"generatedImage": {"fifeUrl": url}}})
+                    if not media:
+                        raise
+                    result = {"media": media, "frontendRpc": "ogiZ0b"}
                 attempt["success"] = True
                 attempt["duration_ms"] = int((time.time() - started_at) * 1000)
                 trace["generation_attempts"].append(attempt)
@@ -503,11 +535,8 @@ class CurrentFlowClientMixin:
             except Exception as error:
                 last_error = error
                 error_text = str(error)
-                error_lower = error_text.lower()
-                if (
-                    "public_error_unusual_activity" in error_lower
-                    or "too_much_traffic" in error_lower
-                ):
+                rejection = flow_generation_rejection(error_text)
+                if rejection == "traffic":
                     notifier = getattr(self, "note_unusual_activity", None)
                     if callable(notifier):
                         notifier()
@@ -515,6 +544,16 @@ class CurrentFlowClientMixin:
                 attempt["error"] = error_text[:240]
                 attempt["duration_ms"] = int((time.time() - started_at) * 1000)
                 trace["generation_attempts"].append(attempt)
+                if rejection == "quota":
+                    raise
+                if rejection == "traffic" and retry_attempt < min(max_retries - 1, 1):
+                    # PUBLIC_ERROR_UNUSUAL_ACTIVITY is a flaky single-attempt
+                    # rejection even with a correct payload/captcha (upstream
+                    # retries once on the same account with a fresh token).
+                    # Parking on the first hit burns the whole pool for a day.
+                    continue
+                if rejection:
+                    raise
                 if paired_browser:
                     # Do not recover a real-browser failure through a different
                     # managed browser, or automatically resubmit an uncertain job.
@@ -525,12 +564,7 @@ class CurrentFlowClientMixin:
                     or bool(getattr(error, "submission_uncertain", False))
                 ):
                     raise
-                if "public_error_unusual_activity" in error_lower:
-                    unusual_activity_hits += 1
-                if (
-                    retry_attempt >= max_retries - 1
-                    or unusual_activity_hits > UNUSUAL_ACTIVITY_SAME_TOKEN_RETRIES
-                ):
+                if retry_attempt >= max_retries - 1:
                     notify_captcha_error = getattr(
                         self, "_notify_browser_captcha_error", None
                     )
@@ -640,7 +674,6 @@ class CurrentFlowClientMixin:
         standard_model_key = request_model_key.replace("_relaxed", "")
         fallback_used = False
         attempt_budget = max(max_retries, 2 if standard_model_key != request_model_key else 1)
-        unusual_activity_hits = 0
         last_error: Optional[Exception] = None
         for retry_attempt in range(attempt_budget):
             browser_id = None
@@ -703,14 +736,12 @@ class CurrentFlowClientMixin:
                 last_error = error
                 error_text = str(error)
                 error_lower = error_text.lower()
-                if (
-                    "public_error_unusual_activity" in error_lower
-                    or "too_much_traffic" in error_lower
-                ):
+                rejection = flow_generation_rejection(error_text)
+                if rejection == "traffic":
                     notifier = getattr(self, "note_unusual_activity", None)
                     if callable(notifier):
                         notifier()
-                if "model_access_denied" in error_lower:
+                if rejection or "model_access_denied" in error_lower:
                     raise
                 if (
                     bool(getattr(error, "outcome_unknown", False))
@@ -735,12 +766,7 @@ class CurrentFlowClientMixin:
                     if retry_attempt >= max_retries - 1:
                         raise
                     continue
-                if "public_error_unusual_activity" in error_lower:
-                    unusual_activity_hits += 1
-                if (
-                    retry_attempt >= max_retries - 1
-                    or unusual_activity_hits > UNUSUAL_ACTIVITY_SAME_TOKEN_RETRIES
-                ):
+                if retry_attempt >= max_retries - 1:
                     # No further same-account retries; still notify captcha service to self-heal
                     notify_captcha_error = getattr(
                         self, "_notify_browser_captcha_error", None
@@ -1022,7 +1048,16 @@ class CurrentFlowClientMixin:
                     operation_id=operation_id or None,
                 )
             except Exception as media_error:
-                public_error = re.search(r"\bPUBLIC_ERROR_[A-Z_]+\b", str(media_error))
+                error_text = str(media_error)
+                rejection = flow_generation_rejection(error_text)
+                if rejection:
+                    codes = re.findall(r"\bPUBLIC_ERROR_[A-Z_]+\b", error_text, re.IGNORECASE)
+                    code = next(
+                        (code for code in codes if flow_generation_rejection(code) == rejection),
+                        "TOO_MUCH_TRAFFIC",
+                    )
+                    raise RuntimeError(f"Flow video result lookup rejected: {code}") from None
+                public_error = re.search(r"\bPUBLIC_ERROR_[A-Z_]+\b", error_text)
                 if public_error:
                     code = public_error.group(0)
                     operation["status"] = "MEDIA_GENERATION_STATUS_FAILED"

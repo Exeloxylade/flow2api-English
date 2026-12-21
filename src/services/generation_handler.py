@@ -11,6 +11,7 @@ from ..core.logger import debug_logger
 from ..core.config import config
 from ..core.monitoring import record_generation_result
 from ..core.models import Task, RequestLog
+from ..core.request_id import current_request_id
 from ..core.account_tiers import (
     PAYGATE_TIER_NOT_PAID,
     get_paygate_tier_label,
@@ -19,6 +20,7 @@ from ..core.account_tiers import (
     supports_model_for_tier,
 )
 from .file_cache import FileCache
+from .flow_current import flow_generation_rejection
 
 
 def _video_poll_attempt_budget(
@@ -33,11 +35,8 @@ def _video_poll_attempt_budget(
     return attempts * (3 if upsample else 1)
 
 
-# 账号配额耗尽/风控时，单个请求最多尝试的账号数（含首个账号）
-MAX_TOKEN_FAILOVER_ATTEMPTS = 6
-# 其中因风控 (UNUSUAL_ACTIVITY) 失败的账号数上限：每次风控要耗费两轮打码，
-# 而配额耗尽的账号会立即失败，不占用这部分额度
-MAX_RISK_FAILOVER_ATTEMPTS = 3
+# 单个请求最多尝试的账号数（含首个账号）；每个账号在一次请求内只尝试一次
+MAX_TOKEN_FAILOVER_ATTEMPTS = 20
 
 
 # Model configuration
@@ -1678,7 +1677,6 @@ class GenerationHandler:
         failed_token_ids: set = set()
         last_failover_error: Optional[str] = None
         failover_summary: List[str] = []
-        risk_failures = 0
         for token_attempt in range(MAX_TOKEN_FAILOVER_ATTEMPTS):
             token = None
             generation_result = self._create_generation_result()
@@ -1773,20 +1771,13 @@ class GenerationHandler:
                     progress=15,
                 )
                 ensure_at_started_at = time.time()
-                token = await self.token_manager.ensure_valid_token(token)
+                validated_token = await self.token_manager.ensure_valid_token(token)
                 perf_trace["ensure_at_ms"] = int(
                     (time.time() - ensure_at_started_at) * 1000
                 )
-                if not token:
-                    error_msg = "Token AT无效或刷新失败"
-                    debug_logger.log_error(f"[GENERATION] {error_msg}")
-                    record_generation_result(
-                        generation_type, "failed", time.time() - start_time
-                    )
-                    if stream:
-                        yield self._create_stream_chunk(f"错误: {error_msg}\n")
-                    yield self._create_error_response(error_msg, status_code=503)
-                    return
+                if not validated_token:
+                    raise RuntimeError("Token AT无效或刷新失败")
+                token = validated_token
 
                 # 4. 确保Project存在
                 debug_logger.log_info(f"[GENERATION] 检查/创建Project...")
@@ -1910,6 +1901,8 @@ class GenerationHandler:
                 self.load_balancer.clear_quota_cooldown(
                     token.id, "video" if is_video else "image"
                 )
+                if hasattr(self.load_balancer, "clear_risk_streak"):
+                    self.load_balancer.clear_risk_streak(token.id)
 
                 debug_logger.log_info(f"[GENERATION] ✅ 生成成功完成")
 
@@ -1998,37 +1991,46 @@ class GenerationHandler:
             except Exception as e:
                 error_msg = f"生成失败: {str(e)}"
                 debug_logger.log_error(f"[GENERATION] 生成失败: {error_msg}")
-                is_quota_error = self._is_quota_exhausted_error(e)
-                if (
-                    token
-                    and (is_quota_error or self._is_unusual_activity_error(e))
-                    # 提交结果不确定时换号可能导致重复生成
-                    and not getattr(e, "submission_uncertain", False)
-                    and not getattr(e, "outcome_unknown", False)
-                ):
+                rejection = flow_generation_rejection(e)
+                uncertain = (
+                    getattr(e, "submission_uncertain", False)
+                    or getattr(e, "outcome_unknown", False)
+                )
+                if token and self._should_count_token_error(e):
+                    await self.token_manager.record_error(token.id)
+                elif token:
+                    debug_logger.log_info(
+                        f"[GENERATION] 跳过 token 错误计数: token_id={token.id}, reason={str(e)[:200]}"
+                    )
+
+                # 显式失败自动切换到下一个可用账号；提交结果不确定时绝不换号重提，避免重复生成。
+                if token and not uncertain:
                     scope = "image" if generation_type == "image" else "video"
-                    if is_quota_error:
+                    if rejection == "quota":
                         credits = await self._refresh_token_credits(token)
                         self.load_balancer.mark_quota_cooldown(
                             token.id, scope, credits=credits
                         )
                         failover_reason = "配额耗尽"
                         failover_notice = "当前账号配额已用尽，正在切换其他账号重试...\n"
-                    else:
-                        risk_failures += 1
+                    elif rejection:
                         self.load_balancer.mark_risk_cooldown(token.id, scope)
                         failover_reason = "触发风控"
                         failover_notice = "当前账号触发风控，正在切换其他账号重试...\n"
+                    else:
+                        failover_reason = "账号错误"
+                        failover_notice = "当前账号生成失败，正在切换其他账号重试...\n"
                     failed_token_ids.add(token.id)
                     last_failover_error = error_msg
                     failover_summary.append(f"#{token.id} {failover_reason}")
                     perf_trace.setdefault("token_failovers", []).append(
-                        {"token_id": token.id, "error": str(e)[:200]}
+                        {
+                            "token_id": token.id,
+                            "reason": failover_reason,
+                            "error": str(e)[:200],
+                        }
                     )
-                    if (
-                        token_attempt < MAX_TOKEN_FAILOVER_ATTEMPTS - 1
-                        and risk_failures < MAX_RISK_FAILOVER_ATTEMPTS
-                    ):
+                    if token_attempt < MAX_TOKEN_FAILOVER_ATTEMPTS - 1:
                         debug_logger.log_warning(
                             f"[GENERATION] Token {token.id} {failover_reason}，切换账号重试 "
                             f"({token_attempt + 2}/{MAX_TOKEN_FAILOVER_ATTEMPTS})"
@@ -2036,17 +2038,10 @@ class GenerationHandler:
                         if stream:
                             yield self._create_stream_chunk(failover_notice)
                         continue
-                    if len(failover_summary) > 1:
+                    if failover_summary:
                         error_msg = (
                             f"{error_msg}（已尝试 {len(failed_token_ids)} 个账号均失败: "
                             f"{', '.join(failover_summary)}）"
-                        )
-                if token:
-                    if self._should_count_token_error(e):
-                        await self.token_manager.record_error(token.id)
-                    else:
-                        debug_logger.log_info(
-                            f"[GENERATION] 跳过 token 错误计数: token_id={token.id}, reason={str(e)[:200]}"
                         )
 
                 # 先将最终失败状态落库，再返回错误响应，避免日志停在 102。
@@ -2069,9 +2064,10 @@ class GenerationHandler:
                     status_text="failed",
                     progress=request_log_state.get("progress", 0),
                 )
-                if stream:
-                    yield self._create_stream_chunk(f"错误: {error_msg}\n")
-                yield self._create_error_response(error_msg, status_code=500)
+                if not generation_result.get("error_emitted"):
+                    if stream:
+                        yield self._create_stream_chunk(f"错误: {error_msg}\n")
+                    yield self._create_error_response(error_msg, status_code=500)
             finally:
                 if pending_token_state.get("active") and token and self.load_balancer:
                     await self.load_balancer.release_pending(
@@ -2126,6 +2122,8 @@ class GenerationHandler:
         error_text = str(error or "").strip().lower()
         if not error_text:
             return True
+        if flow_generation_rejection(error_text):
+            return False
 
         non_token_fault_markers = (
             "failed to obtain recaptcha token",
@@ -2472,6 +2470,8 @@ class GenerationHandler:
                             break  # 空结果不重试
 
                     except Exception as e:
+                        if flow_generation_rejection(e):
+                            raise
                         error_str = str(e)
                         debug_logger.log_error(
                             f"[UPSAMPLE] 放大失败 (尝试 {retry_attempt + 1}/{max_retries}): {error_str}"
@@ -2918,6 +2918,8 @@ class GenerationHandler:
                 await self.token_manager.record_success(token.id)
                 if getattr(self, "load_balancer", None):
                     self.load_balancer.clear_quota_cooldown(token.id, "video")
+                    if hasattr(self.load_balancer, "clear_risk_streak"):
+                        self.load_balancer.clear_risk_streak(token.id)
                 if self.proxy_manager and hasattr(
                     self.proxy_manager,
                     "record_attempt_success",
@@ -3136,6 +3138,8 @@ class GenerationHandler:
                             token, operation
                         )
                     except Exception as redirect_error:
+                        if flow_generation_rejection(redirect_error):
+                            raise
                         media_name = (
                             operation.get("mediaName")
                             or operation.get("name")
@@ -3195,6 +3199,8 @@ class GenerationHandler:
                                         "[VIDEO] get_media returned empty encodedVideo"
                                     )
                             except Exception as fetch_err:
+                                if flow_generation_rejection(fetch_err):
+                                    raise
                                 debug_logger.log_error(
                                     f"[VIDEO] Failed to fetch video via get_media: {fetch_err}"
                                 )
@@ -3265,6 +3271,8 @@ class GenerationHandler:
                                         "⚠️ 放大任务创建失败，返回原始视频\n"
                                     )
                         except Exception as e:
+                            if flow_generation_rejection(e):
+                                raise
                             debug_logger.log_error(f"Video upsample failed: {str(e)}")
                             if stream:
                                 yield self._create_stream_chunk(
@@ -3360,6 +3368,8 @@ class GenerationHandler:
                     error_info = operation.get("operation", {}).get("error", {})
                     error_code = error_info.get("code", "unknown")
                     error_message = error_info.get("message", "未知错误")
+                    if flow_generation_rejection(f"{error_code}: {error_message}"):
+                        raise RuntimeError(f"{error_message} (code: {error_code})")
                     
                     # 更新数据库任务状态
                     await self._fail_video_task(
@@ -3383,6 +3393,9 @@ class GenerationHandler:
                     return
                     
             except Exception as e:
+                if flow_generation_rejection(e):
+                    await self._fail_video_task(operations, str(e))
+                    raise
                 last_poll_error = e
                 consecutive_poll_errors += 1
                 debug_logger.log_error(f"Poll error: {str(e)}")
@@ -3611,8 +3624,7 @@ class GenerationHandler:
             response_body = json.dumps(response_data, ensure_ascii=False)
 
             if log_id:
-                await self.db.update_request_log(
-                    log_id,
+                update_fields = dict(
                     token_id=token_id,
                     operation=operation,
                     request_body=request_body,
@@ -3622,6 +3634,10 @@ class GenerationHandler:
                     status_text=effective_status_text,
                     progress=effective_progress,
                 )
+                rid = current_request_id()
+                if rid:
+                    update_fields["request_id"] = rid
+                await self.db.update_request_log(log_id, **update_fields)
                 return log_id
 
             log = RequestLog(
@@ -3633,6 +3649,7 @@ class GenerationHandler:
                 duration=duration,
                 status_text=effective_status_text,
                 progress=effective_progress,
+                request_id=current_request_id() or None,
             )
             return await self.db.add_request_log(log)
         except Exception as e:
